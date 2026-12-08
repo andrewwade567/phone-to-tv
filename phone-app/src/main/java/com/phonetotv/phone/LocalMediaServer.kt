@@ -1,0 +1,277 @@
+package com.phonetotv.phone
+
+import android.content.Context
+import android.os.Environment
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.concurrent.Executors
+
+class LocalMediaServer(private val context: Context) {
+
+    private val rootDir: File = Environment.getExternalStorageDirectory().canonicalFile
+    private val pool = Executors.newCachedThreadPool()
+    private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var running = false
+
+    private val tvUiHtmlBytes: ByteArray by lazy {
+        context.assets.open("tv_ui.html").use { it.readBytes() }
+    }
+
+    fun start() {
+        if (running) return
+        running = true
+        pool.execute {
+            try {
+                serverSocket = ServerSocket(PORT)
+                while (running) {
+                    val client = serverSocket?.accept() ?: break
+                    pool.execute { handleClient(client) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        try { serverSocket?.close() } catch (_: Exception) {}
+        serverSocket = null
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { s ->
+            try {
+                val reader = BufferedReader(InputStreamReader(BufferedInputStream(s.getInputStream())))
+                val requestLine = reader.readLine() ?: return
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) return
+                val rawTarget = parts[1]
+
+                val headers = mutableMapOf<String, String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    val idx = line.indexOf(':')
+                    if (idx > 0) {
+                        headers[line.substring(0, idx).trim().lowercase(Locale.US)] =
+                            line.substring(idx + 1).trim()
+                    }
+                }
+
+                val qIdx = rawTarget.indexOf('?')
+                val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+                val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
+                val out = s.getOutputStream()
+
+                when {
+                    path == "/" || path == "/index.html" -> serveHtml(out)
+                    path == "/api/shortcuts" -> serveJson(out, buildShortcutsJson())
+                    path == "/api/list" -> serveList(out, parseQueryParam(query, "path"))
+                    path.startsWith("/media/") -> serveMedia(out, path.removePrefix("/media/"), headers["range"])
+                    else -> sendText(out, 404, "Not Found")
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun serveHtml(out: OutputStream) {
+        val bytes = tvUiHtmlBytes
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun serveJson(out: OutputStream, json: String, status: Int = 200) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val statusText = if (status == 200) "OK" else "Error"
+        val header = "HTTP/1.1 $status $statusText\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun sendText(out: OutputStream, status: Int, msg: String) {
+        val bytes = msg.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 $status $msg\r\nContent-Type: text/plain\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun safeResolve(relPath: String): File? {
+        return try {
+            val decoded = URLDecoder.decode(relPath, "UTF-8").trimStart('/')
+            val target = File(rootDir, decoded).canonicalFile
+            if (target == rootDir || target.path.startsWith(rootDir.path + File.separator)) target else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildShortcutsJson(): String {
+        val presets = listOf(
+            "Camera (DCIM)" to "DCIM",
+            "Pictures" to "Pictures",
+            "Movies" to "Movies",
+            "Download" to "Download",
+            "WhatsApp Images" to "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images",
+            "WhatsApp Video" to "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video"
+        )
+        val arr = JSONArray()
+        arr.put(JSONObject().put("label", "All Storage").put("path", ""))
+        for ((label, rel) in presets) {
+            if (File(rootDir, rel).isDirectory) {
+                arr.put(JSONObject().put("label", label).put("path", rel))
+            }
+        }
+        return arr.toString()
+    }
+
+    private fun serveList(out: OutputStream, rel: String) {
+        val dir = safeResolve(rel)
+        if (dir == null || !dir.isDirectory) {
+            serveJson(out, JSONObject().put("error", "Folder not accessible").toString(), 404)
+            return
+        }
+        val items = JSONArray()
+        for (f in (dir.listFiles() ?: emptyArray())) {
+            if (f.name.startsWith(".")) continue
+            val relItem = f.canonicalPath.removePrefix(rootDir.path).trimStart(File.separatorChar)
+                .replace(File.separatorChar, '/')
+            if (f.isDirectory) {
+                items.put(
+                    JSONObject()
+                        .put("name", f.name)
+                        .put("path", relItem)
+                        .put("type", "dir")
+                        .put("size", 0)
+                        .put("size_str", "")
+                        .put("mtime", 0)
+                )
+            } else if (f.isFile) {
+                val ext = f.extension.lowercase(Locale.US)
+                val type = when {
+                    ext in IMAGE_EXTS -> "image"
+                    ext in VIDEO_EXTS -> "video"
+                    else -> continue
+                }
+                items.put(
+                    JSONObject()
+                        .put("name", f.name)
+                        .put("path", relItem)
+                        .put("type", type)
+                        .put("size", f.length())
+                        .put("size_str", formatSize(f.length()))
+                        .put("mtime", f.lastModified() / 1000.0)
+                )
+            }
+        }
+        serveJson(out, JSONObject().put("path", rel).put("items", items).toString())
+    }
+
+    private fun serveMedia(out: OutputStream, rel: String, rangeHeader: String?) {
+        val file = safeResolve(rel)
+        if (file == null || !file.isFile) {
+            sendText(out, 404, "File not found")
+            return
+        }
+        val fileLen = file.length()
+        val mime = guessMime(file.extension.lowercase(Locale.US))
+        var start = 0L
+        var end = fileLen - 1
+        var status = 200
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            val bounds = rangeHeader.removePrefix("bytes=").substringBefore(",").split("-")
+            if (bounds.isNotEmpty() && bounds[0].isNotEmpty()) start = bounds[0].toLongOrNull() ?: 0L
+            if (bounds.size > 1 && bounds[1].isNotEmpty()) end = minOf(bounds[1].toLongOrNull() ?: (fileLen - 1), fileLen - 1)
+            if (start >= fileLen || start > end) {
+                val err = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$fileLen\r\nConnection: close\r\n\r\n"
+                out.write(err.toByteArray(Charsets.UTF_8))
+                out.flush()
+                return
+            }
+            status = 206
+        }
+
+        val length = end - start + 1
+        val header = buildString {
+            append(if (status == 206) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $mime\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Content-Length: $length\r\n")
+            if (status == 206) append("Content-Range: bytes $start-$end/$fileLen\r\n")
+            append("Cache-Control: public, max-age=3600\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(header.toByteArray(Charsets.UTF_8))
+
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            val buf = ByteArray(256 * 1024)
+            var remaining = length
+            while (remaining > 0) {
+                val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                remaining -= read
+            }
+        }
+        out.flush()
+    }
+
+    private fun parseQueryParam(query: String, key: String): String {
+        for (pair in query.split("&")) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq) == key) {
+                return URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+            }
+        }
+        return ""
+    }
+
+    private fun formatSize(bytes: Long): String {
+        var v = bytes.toDouble()
+        val units = arrayOf("B", "KB", "MB", "GB")
+        var idx = 0
+        while (v >= 1024 && idx < units.lastIndex) {
+            v /= 1024
+            idx++
+        }
+        return if (idx == 0) "$bytes B" else String.format(Locale.US, "%.1f %s", v, units[idx])
+    }
+
+    private fun guessMime(ext: String): String = when (ext) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "bmp" -> "image/bmp"
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "mov" -> "video/quicktime"
+        "3gp" -> "video/3gpp"
+        "avi" -> "video/x-msvideo"
+        else -> "application/octet-stream"
+    }
+
+    companion object {
+        const val PORT = 8080
+        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif")
+        private val VIDEO_EXTS = setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi")
+    }
+}
