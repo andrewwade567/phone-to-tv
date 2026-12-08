@@ -1,0 +1,43 @@
+name: Build PhoneToTV APKs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Mi TV and Phone Debug APKs
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            DIR="."
+          else
+            DIR=$(dirname "$(find . -name settings.gradle.kts | head -n 1)")
+          fi
+          cd "$DIR"
+          gradle :tv-app:assembleDebug :phone-app:assembleDebug --no-daemon
+          mkdir -p "$GITHUB_WORKSPACE/release-apks"
+          cp tv-app/build/outputs/apk/debug/tv-app-debug.apk "$GITHUB_WORKSPACE/release-apks/MiTV-MediaViewer.apk"
+          cp phone-app/build/outputs/apk/debug/phone-app-debug.apk "$GITHUB_WORKSPACE/release-apks/Phone-MediaServer.apk"
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneToTV-APKs
+          path: release-apks/*.apk
