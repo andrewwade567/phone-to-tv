@@ -2,8 +2,6 @@ package com.phonetotv.tv
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -18,7 +16,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -29,7 +26,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ipInput: EditText
     private lateinit var connectBtn: Button
     private lateinit var googlePhotosBtn: Button
-    private lateinit var googlePhotosExternalBtn: Button
     private lateinit var switchGooglePhotosBtn: Button
     private lateinit var errorText: TextView
     private lateinit var recentTitle: TextView
@@ -52,7 +48,6 @@ class MainActivity : AppCompatActivity() {
         ipInput = findViewById(R.id.ipInput)
         connectBtn = findViewById(R.id.connectBtn)
         googlePhotosBtn = findViewById(R.id.googlePhotosBtn)
-        googlePhotosExternalBtn = findViewById(R.id.googlePhotosExternalBtn)
         switchGooglePhotosBtn = findViewById(R.id.switchGooglePhotosBtn)
         errorText = findViewById(R.id.errorText)
         recentTitle = findViewById(R.id.recentTitle)
@@ -68,13 +63,8 @@ class MainActivity : AppCompatActivity() {
 
         connectBtn.setOnClickListener { connectToEnteredIp() }
         googlePhotosBtn.setOnClickListener { openGooglePhotos() }
-        googlePhotosExternalBtn.setOnClickListener { openGooglePhotosInExternalBrowser() }
         switchGooglePhotosBtn.setOnClickListener {
-            if (currentMode == MODE_GOOGLE_PHOTOS) {
-                showConnectScreen()
-            } else {
-                openGooglePhotos()
-            }
+            if (currentMode == MODE_GOOGLE_PHOTOS) showConnectScreen() else openGooglePhotos()
         }
         reloadBtn.setOnClickListener { webView.reload() }
         changeIpBtn.setOnClickListener { showConnectScreen() }
@@ -96,12 +86,35 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             setSupportMultipleWindows(false)
             cacheMode = WebSettings.LOAD_DEFAULT
-            // Desktop Chrome UA so Google Photos renders TV-friendly full gallery & login
-            userAgentString = DESKTOP_CHROME_UA
+            userAgentString = WINDOWS_DESKTOP_CHROME_UA
         }
         webView.setBackgroundColor(ContextCompat.getColor(this, R.color.bg_deep))
         webView.webChromeClient = WebChromeClient()
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString() ?: return false
+                // Block Google Play / native app install redirects so Google Photos stays in Desktop Web mode
+                if (url.startsWith("intent://") ||
+                    url.startsWith("market://") ||
+                    url.contains("play.google.com") ||
+                    url.contains("app.goo.gl")
+                ) {
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (currentMode == MODE_GOOGLE_PHOTOS) {
+                    // Inject strong TV-remote focus outline for Google Photos web buttons/items
+                    view?.evaluateJavascript(
+                        "(function(){var s=document.createElement('style');s.innerHTML='*:focus{outline:4px solid #facc15 !important;outline-offset:2px !important;}';document.head.appendChild(s);})();",
+                        null
+                    )
+                }
+            }
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -129,15 +142,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openGooglePhotos() {
-        openMediaUrl(GOOGLE_PHOTOS_URL, MODE_GOOGLE_PHOTOS, "Google Photos (Cloud)")
-    }
-
-    private fun openGooglePhotosInExternalBrowser() {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GOOGLE_PHOTOS_URL)))
-        } catch (_: Exception) {
-            Toast.makeText(this, "No external TV browser installed.", Toast.LENGTH_SHORT).show()
-        }
+        openMediaUrl(GOOGLE_PHOTOS_LOGIN_URL, MODE_GOOGLE_PHOTOS, "Google Photos (Desktop Web)")
     }
 
     private fun openMediaUrl(url: String, mode: String, headerLabel: String) {
@@ -221,8 +226,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val MODE_PHONE = "phone"
         private const val MODE_GOOGLE_PHOTOS = "google_photos"
-        private const val GOOGLE_PHOTOS_URL = "https://photos.google.com/"
-        private const val DESKTOP_CHROME_UA =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        private const val GOOGLE_PHOTOS_LOGIN_URL = "https://photos.google.com/login"
+        private const val WINDOWS_DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }

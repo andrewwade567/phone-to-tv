@@ -3,6 +3,7 @@
     <color name="bg_deep">#070B14</color>
     <color name="surface">#141D2F</color>
     <color name="accent">#38BDF8</color>
+    <color name="focus_yellow">#FACC15</color>
     <color name="gphotos_green">#34D399</color>
     <color name="text_primary">#F8FAFC</color>
     <color name="text_muted">#94A3B8</color>

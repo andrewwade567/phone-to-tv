@@ -4,7 +4,6 @@
     android:layout_height="match_parent"
     android:background="@drawable/bg_gradient">
 
-    <!-- Dual-Card Mi TV Home Screen: Phone Storage + Google Photos -->
     <LinearLayout
         android:id="@+id/connectContainer"
         android:layout_width="match_parent"
@@ -28,7 +27,7 @@
             android:gravity="center"
             android:orientation="horizontal">
 
-            <!-- Left Card: Phone Storage over Local Wi-Fi -->
+            <!-- Left Card: Phone Storage -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -121,7 +120,7 @@
                     android:orientation="horizontal" />
             </LinearLayout>
 
-            <!-- Right Card: Google Photos Cloud -->
+            <!-- Right Card: Google Photos Desktop Web -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
@@ -138,7 +137,7 @@
                     android:background="#2634D399"
                     android:paddingHorizontal="12dp"
                     android:paddingVertical="4dp"
-                    android:text="CLOUD ACCOUNT"
+                    android:text="CLOUD SYNC  •  NO APP NEEDED"
                     android:textColor="@color/gphotos_green"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -172,23 +171,10 @@
                     android:textColor="@color/bg_deep"
                     android:textSize="16sp"
                     android:textStyle="bold" />
-
-                <Button
-                    android:id="@+id/googlePhotosExternalBtn"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/btn_secondary"
-                    android:focusable="true"
-                    android:text="Open in TV Browser"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Fullscreen Viewer (Phone Storage or Google Photos) -->
     <LinearLayout
         android:id="@+id/browserContainer"
         android:layout_width="match_parent"
@@ -198,7 +184,7 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_height="52dp"
             android:background="#0B111F"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -216,11 +202,11 @@
             <Button
                 android:id="@+id/switchGooglePhotosBtn"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
                 android:background="@drawable/btn_secondary"
                 android:focusable="true"
-                android:paddingHorizontal="14dp"
+                android:paddingHorizontal="16dp"
                 android:text="Google Photos"
                 android:textAllCaps="false"
                 android:textColor="@color/gphotos_green"
@@ -229,11 +215,11 @@
             <Button
                 android:id="@+id/reloadBtn"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
                 android:background="@drawable/btn_secondary"
                 android:focusable="true"
-                android:paddingHorizontal="14dp"
+                android:paddingHorizontal="16dp"
                 android:text="Reload"
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
@@ -242,10 +228,10 @@
             <Button
                 android:id="@+id/changeIpBtn"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="38dp"
                 android:background="@drawable/btn_secondary"
                 android:focusable="true"
-                android:paddingHorizontal="14dp"
+                android:paddingHorizontal="16dp"
                 android:text="@string/btn_home"
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
