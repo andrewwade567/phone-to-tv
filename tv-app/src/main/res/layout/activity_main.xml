@@ -120,7 +120,7 @@
                     android:orientation="horizontal" />
             </LinearLayout>
 
-            <!-- Right Card: Google Photos Desktop Web -->
+            <!-- Right Card: Google Photos via Secure Browser Tab -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
@@ -137,7 +137,7 @@
                     android:background="#2634D399"
                     android:paddingHorizontal="12dp"
                     android:paddingVertical="4dp"
-                    android:text="CLOUD SYNC  •  NO APP NEEDED"
+                    android:text="CLOUD SYNC  •  SECURE LOGIN"
                     android:textColor="@color/gphotos_green"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -175,75 +175,12 @@
         </LinearLayout>
     </LinearLayout>
 
-    <LinearLayout
-        android:id="@+id/browserContainer"
+    <!-- 100% Fullscreen WebView — ZERO top bar / ZERO visible buttons at top -->
+    <WebView
+        android:id="@+id/tvWebView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:background="#0B111F"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="16dp">
-
-            <TextView
-                android:id="@+id/connectedUrlText"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:textColor="@color/accent"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/switchGooglePhotosBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/btn_secondary"
-                android:focusable="true"
-                android:paddingHorizontal="16dp"
-                android:text="Google Photos"
-                android:textAllCaps="false"
-                android:textColor="@color/gphotos_green"
-                android:textSize="13sp" />
-
-            <Button
-                android:id="@+id/reloadBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/btn_secondary"
-                android:focusable="true"
-                android:paddingHorizontal="16dp"
-                android:text="Reload"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-
-            <Button
-                android:id="@+id/changeIpBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:background="@drawable/btn_secondary"
-                android:focusable="true"
-                android:paddingHorizontal="16dp"
-                android:text="@string/btn_home"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <WebView
-            android:id="@+id/tvWebView"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:focusable="true"
-            android:focusableInTouchMode="true" />
-    </LinearLayout>
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:visibility="gone" />
 </FrameLayout>
