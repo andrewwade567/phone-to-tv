@@ -1,5 +1,7 @@
 package com.phonetotv.phone
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -7,9 +9,13 @@ import kotlin.concurrent.withLock
 object ScreenCastHolder {
     private val lock = ReentrantLock()
     private val frameReady = lock.newCondition()
+    private val audioSubscribers = CopyOnWriteArrayList<LinkedBlockingQueue<ByteArray>>()
 
     @Volatile
     var isCasting: Boolean = false
+
+    @Volatile
+    var isAudioActive: Boolean = false
 
     @Volatile
     var latestJpeg: ByteArray? = null
@@ -44,12 +50,33 @@ object ScreenCastHolder {
         }
     }
 
+    fun subscribeAudio(): LinkedBlockingQueue<ByteArray> {
+        val q = LinkedBlockingQueue<ByteArray>(24)
+        audioSubscribers.add(q)
+        return q
+    }
+
+    fun unsubscribeAudio(q: LinkedBlockingQueue<ByteArray>) {
+        audioSubscribers.remove(q)
+    }
+
+    fun pushAudio(pcmChunk: ByteArray) {
+        for (q in audioSubscribers) {
+            if (!q.offer(pcmChunk)) {
+                q.poll()
+                q.offer(pcmChunk)
+            }
+        }
+    }
+
     fun clear() {
         isCasting = false
+        isAudioActive = false
         latestJpeg = null
         frameWidth = 0
         frameHeight = 0
         frameSeq += 1
+        audioSubscribers.clear()
         lock.withLock {
             frameReady.signalAll()
         }

@@ -89,7 +89,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Mirrors your phone's Google Photos directly into the Mi TV app over same Wi-Fi"
+            android:text="Mirrors Google Photos + Audio to Mi TV over same Wi-Fi (auto-rotates in landscape)"
             android:textColor="@color/text_muted"
             android:textSize="12sp" />
 
@@ -104,4 +104,13 @@
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
     </LinearLayout>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:text="Developed by Vinay Pasilkar"
+        android:textColor="@color/text_muted"
+        android:textSize="13sp"
+        android:textStyle="bold" />
 </LinearLayout>

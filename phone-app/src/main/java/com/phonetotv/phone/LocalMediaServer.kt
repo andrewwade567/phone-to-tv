@@ -19,6 +19,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class LocalMediaServer(private val context: Context) {
 
@@ -87,6 +88,7 @@ class LocalMediaServer(private val context: Context) {
                     path == "/api/cast/status" -> serveCastStatus(out)
                     path == "/screen.mjpeg" -> serveScreenMjpeg(out)
                     path == "/screen.jpg" -> serveScreenJpg(out)
+                    path == "/screen.wav" -> serveScreenWav(out)
                     path == "/api/shortcuts" -> serveJson(out, buildShortcutsJson())
                     path == "/api/list" -> serveList(out, parseQueryParam(query, "path"))
                     path.startsWith("/thumb/") -> serveThumb(out, path.removePrefix("/thumb/"))
@@ -103,6 +105,7 @@ class LocalMediaServer(private val context: Context) {
         val json = JSONObject()
             .put("active", ScreenCastHolder.isCasting)
             .put("hasFrame", ScreenCastHolder.latestJpeg != null)
+            .put("hasAudio", ScreenCastHolder.isAudioActive)
             .put("width", ScreenCastHolder.frameWidth)
             .put("height", ScreenCastHolder.frameHeight)
             .put("seq", ScreenCastHolder.frameSeq)
@@ -120,6 +123,65 @@ class LocalMediaServer(private val context: Context) {
         out.write(header.toByteArray(Charsets.UTF_8))
         out.write(jpg)
         out.flush()
+    }
+
+    private fun buildStreamingWavHeader(sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = channels * bitsPerSample / 8
+        val dataSize = 0x7FFF0000
+        val riffSize = dataSize + 36
+        val h = ByteArray(44)
+        fun putStr(off: Int, s: String) { for (i in s.indices) h[off + i] = s[i].code.toByte() }
+        fun putInt(off: Int, v: Int) {
+            h[off] = (v and 0xff).toByte()
+            h[off + 1] = ((v shr 8) and 0xff).toByte()
+            h[off + 2] = ((v shr 16) and 0xff).toByte()
+            h[off + 3] = ((v shr 24) and 0xff).toByte()
+        }
+        fun putShort(off: Int, v: Int) {
+            h[off] = (v and 0xff).toByte()
+            h[off + 1] = ((v shr 8) and 0xff).toByte()
+        }
+        putStr(0, "RIFF")
+        putInt(4, riffSize)
+        putStr(8, "WAVE")
+        putStr(12, "fmt ")
+        putInt(16, 16)
+        putShort(20, 1) // PCM
+        putShort(22, channels)
+        putInt(24, sampleRate)
+        putInt(28, byteRate)
+        putShort(32, blockAlign)
+        putShort(34, bitsPerSample)
+        putStr(36, "data")
+        putInt(40, dataSize)
+        return h
+    }
+
+    private fun serveScreenWav(out: OutputStream) {
+        if (!ScreenCastHolder.isCasting || !ScreenCastHolder.isAudioActive) {
+            sendText(out, 204, "No Audio")
+            return
+        }
+        val header = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: audio/wav\r\n" +
+            "Cache-Control: no-store, no-cache\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(buildStreamingWavHeader(ScreenCastService.AUDIO_SAMPLE_RATE, 1, 16))
+        out.flush()
+
+        val q = ScreenCastHolder.subscribeAudio()
+        try {
+            while (running && ScreenCastHolder.isCasting && ScreenCastHolder.isAudioActive) {
+                val chunk = q.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                out.write(chunk)
+                out.flush()
+            }
+        } catch (_: Exception) {
+        } finally {
+            ScreenCastHolder.unsubscribeAudio(q)
+        }
     }
 
     private fun serveScreenMjpeg(out: OutputStream) {
@@ -174,8 +236,16 @@ class LocalMediaServer(private val context: Context) {
   #castImg {
     width: 100vw; height: 100vh; object-fit: contain; background: #000; display: block;
   }
+  #castImg.zoom { object-fit: cover; }
+  #osd {
+    position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
+    background: rgba(10, 15, 28, 0.88); border: 2px solid #facc15; color: #facc15;
+    padding: 10px 22px; border-radius: 12px; font-size: 1rem; font-weight: 700;
+    opacity: 0; transition: opacity 0.25s ease; pointer-events: none; z-index: 20;
+  }
+  #osd.show { opacity: 1; }
   #waitWrap {
-    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: linear-gradient(135deg, #070b14 0%, #0f172a 60%, #09182d 100%);
     padding: 32px;
   }
@@ -205,45 +275,81 @@ class LocalMediaServer(private val context: Context) {
     outline: none; background: #facc15; color: #070b14; border-color: #ffffff;
     transform: scale(1.05);
   }
+  .credit { margin-top: 18px; color: #94a3b8; font-size: 0.88rem; font-weight: 700; }
 </style>
 </head>
 <body>
   <div id="stage">
     <img id="castImg" alt="Live Phone Screen">
+    <audio id="castAudio" autoplay playsinline></audio>
+    <div id="osd"></div>
   </div>
   <div id="waitWrap">
     <div class="card">
-      <span class="pill">SAME WI-FI &bull; ZERO TV LOGIN</span>
+      <span class="pill">SAME WI-FI &bull; VIDEO + AUDIO &bull; ZERO TV LOGIN</span>
       <h1>Google Photos &mdash; Live Phone Cast</h1>
-      <p>Ready to display your phone screen directly inside this TV app.</p>
+      <p>Rotate your phone to landscape for full-screen video with TV audio.</p>
       <div class="steps">
         <div class="step"><b>1.</b> On your phone, open <b>Phone Media Server</b>.</div>
-        <div class="step"><b>2.</b> Tap <b>Cast Screen to TV (Google Photos)</b> &rarr; Tap <b>Start now</b>.</div>
-        <div class="step"><b>3.</b> Google Photos will open on your phone and appear live here automatically!</div>
+        <div class="step"><b>2.</b> Tap <b>Cast Screen to TV (Google Photos)</b> &rarr; Allow Audio &rarr; Tap <b>Start now</b>.</div>
+        <div class="step"><b>3.</b> Google Photos opens automatically and streams live here!</div>
       </div>
       <div class="actions">
         <button class="btn" id="backBtn" onclick="window.location.href='/'">Back to Phone Storage</button>
       </div>
     </div>
+    <div class="credit">Developed by Vinay Pasilkar</div>
   </div>
 <script>
   const stage = document.getElementById('stage');
   const waitWrap = document.getElementById('waitWrap');
   const castImg = document.getElementById('castImg');
+  const castAudio = document.getElementById('castAudio');
+  const osd = document.getElementById('osd');
   let isLive = false;
+  let audioStarted = false;
+  let zoomMode = false;
+  let osdTimer = null;
 
-  function startStream() {
-    if (isLive) return;
-    isLive = true;
-    waitWrap.classList.add('hidden');
-    stage.classList.add('live');
-    castImg.src = '/screen.mjpeg?t=' + Date.now();
+  function showOsd(msg) {
+    osd.textContent = msg;
+    osd.classList.add('show');
+    clearTimeout(osdTimer);
+    osdTimer = setTimeout(() => osd.classList.remove('show'), 2200);
+  }
+
+  function startAudio() {
+    if (audioStarted) return;
+    audioStarted = true;
+    castAudio.src = '/screen.wav?t=' + Date.now();
+    castAudio.play().catch(() => {});
+  }
+
+  function stopAudio() {
+    if (!audioStarted) return;
+    audioStarted = false;
+    castAudio.pause();
+    castAudio.removeAttribute('src');
+    castAudio.load();
+  }
+
+  function startStream(hasAudio) {
+    if (!isLive) {
+      isLive = true;
+      waitWrap.classList.add('hidden');
+      stage.classList.add('live');
+      castImg.src = '/screen.mjpeg?t=' + Date.now();
+      showOsd('Live Cast Connected  •  OK: Fit/Zoom');
+    }
+    if (hasAudio && !audioStarted) startAudio();
+    if (!hasAudio && audioStarted) stopAudio();
   }
 
   function stopStream() {
     if (!isLive) return;
     isLive = false;
     castImg.src = '';
+    stopAudio();
     stage.classList.remove('live');
     waitWrap.classList.remove('hidden');
     document.getElementById('backBtn').focus();
@@ -255,11 +361,20 @@ class LocalMediaServer(private val context: Context) {
     }
   };
 
+  document.addEventListener('keydown', (e) => {
+    if (!isLive) return;
+    if (e.key === 'Enter' || e.key === 'ArrowUp') {
+      zoomMode = !zoomMode;
+      castImg.classList.toggle('zoom', zoomMode);
+      showOsd(zoomMode ? 'Screen: Full Zoom' : 'Screen: Fit');
+    }
+  });
+
   async function pollStatus() {
     try {
       const r = await fetch('/api/cast/status', { cache: 'no-store' });
       const d = await r.json();
-      if (d.active) startStream();
+      if (d.active) startStream(!!d.hasAudio);
       else stopStream();
     } catch (_) {}
   }

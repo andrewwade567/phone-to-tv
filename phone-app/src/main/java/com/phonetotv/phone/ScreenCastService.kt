@@ -1,5 +1,7 @@
 package com.phonetotv.phone
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -7,12 +9,17 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -20,7 +27,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 
 class ScreenCastService : Service() {
@@ -30,11 +42,30 @@ class ScreenCastService : Service() {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var displayManager: DisplayManager? = null
+    private var audioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
+
+    @Volatile
+    private var audioRunning: Boolean = false
+
     private var lastEncodeMs: Long = 0L
+    private var currentCapW: Int = 0
+    private var currentCapH: Int = 0
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             stopCastAndSelf()
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY && ScreenCastHolder.isCasting && mediaProjection != null) {
+                captureHandler?.post { checkAndRebuildIfRotated() }
+            }
         }
     }
 
@@ -77,6 +108,10 @@ class ScreenCastService : Service() {
         captureThread = thread
         captureHandler = Handler(thread.looper)
 
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        displayManager = dm
+        dm.registerDisplayListener(displayListener, captureHandler)
+
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = mgr.getMediaProjection(resultCode, resultData)
         if (projection == null) {
@@ -87,31 +122,74 @@ class ScreenCastService : Service() {
         projection.registerCallback(projectionCallback, captureHandler)
 
         ScreenCastHolder.isCasting = true
-        setupVirtualDisplay()
+        setupVirtualDisplay(force = true)
+        startInternalAudioCapture(projection)
     }
 
-    private fun setupVirtualDisplay() {
-        val projection = mediaProjection ?: return
-        val handler = captureHandler ?: return
+    private fun getRealDisplayDimensions(): Triple<Int, Int, Int> {
+        val dm = displayManager ?: (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+        val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
+        val rotation = display?.rotation ?: Surface.ROTATION_0
+        val dpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
 
-        try { virtualDisplay?.release() } catch (_: Exception) {}
-        try { imageReader?.close() } catch (_: Exception) {}
+        var w: Int
+        var h: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val bounds = wm.maximumWindowMetrics.bounds
+            w = bounds.width()
+            h = bounds.height()
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display?.getRealMetrics(metrics)
+            w = metrics.widthPixels
+            h = metrics.heightPixels
+        }
 
-        val metrics = resources.displayMetrics
-        val rawW = metrics.widthPixels.coerceAtLeast(360)
-        val rawH = metrics.heightPixels.coerceAtLeast(360)
+        val isLandscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        if (isLandscape && w < h) {
+            val tmp = w; w = h; h = tmp
+        } else if (!isLandscape && w > h) {
+            val tmp = w; w = h; h = tmp
+        }
+        return Triple(w.coerceAtLeast(360), h.coerceAtLeast(360), dpi)
+    }
+
+    private fun computeCaptureSize(): Triple<Int, Int, Int> {
+        val (rawW, rawH, dpi) = getRealDisplayDimensions()
         val maxSide = 960.0
         val scale = minOf(1.0, maxSide / maxOf(rawW, rawH).toDouble())
         val capW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(320)
         val capH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(320)
-        val dpi = metrics.densityDpi.coerceAtLeast(160)
+        return Triple(capW, capH, dpi)
+    }
+
+    private fun checkAndRebuildIfRotated() {
+        val (newW, newH, _) = computeCaptureSize()
+        if (newW != currentCapW || newH != currentCapH) {
+            setupVirtualDisplay(force = true)
+        }
+    }
+
+    private fun setupVirtualDisplay(force: Boolean) {
+        val projection = mediaProjection ?: return
+        val handler = captureHandler ?: return
+
+        val (capW, capH, dpi) = computeCaptureSize()
+        if (!force && capW == currentCapW && capH == currentCapH) return
+        currentCapW = capW
+        currentCapH = capH
+
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        try { imageReader?.close() } catch (_: Exception) {}
 
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
             val image = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastEncodeMs < 65L) return@setOnImageAvailableListener
+                if (now - lastEncodeMs < 60L) return@setOnImageAvailableListener
                 lastEncodeMs = now
 
                 val plane = image.planes[0]
@@ -156,10 +234,77 @@ class ScreenCastService : Service() {
         )
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startInternalAudioCapture(projection: MediaProjection) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        try {
+            val config = AudioPlaybackCaptureConfiguration.Builder(projection)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(AUDIO_SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build()
+
+            val minBuf = AudioRecord.getMinBufferSize(
+                AUDIO_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3528)
+
+            val recorder = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(minBuf * 2)
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                return
+            }
+
+            audioRecord = recorder
+            audioRunning = true
+            ScreenCastHolder.isAudioActive = true
+            recorder.startRecording()
+
+            audioThread = Thread {
+                val buf = ByteArray(3528)
+                while (audioRunning && ScreenCastHolder.isCasting) {
+                    val read = try {
+                        recorder.read(buf, 0, buf.size)
+                    } catch (_: Exception) {
+                        -1
+                    }
+                    if (read > 0) {
+                        ScreenCastHolder.pushAudio(buf.copyOf(read))
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            }.apply {
+                name = "PhoneToTVAudioCast"
+                start()
+            }
+        } catch (_: Exception) {
+            ScreenCastHolder.isAudioActive = false
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (ScreenCastHolder.isCasting && mediaProjection != null) {
-            captureHandler?.post { setupVirtualDisplay() }
+            captureHandler?.post { checkAndRebuildIfRotated() }
         }
     }
 
@@ -171,6 +316,15 @@ class ScreenCastService : Service() {
     }
 
     private fun releaseCaptureResources() {
+        audioRunning = false
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
+        try { audioThread?.interrupt() } catch (_: Exception) {}
+        audioThread = null
+
+        try { displayManager?.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
+        displayManager = null
         try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
         try { imageReader?.close() } catch (_: Exception) {}
@@ -181,6 +335,8 @@ class ScreenCastService : Service() {
         try { captureThread?.quitSafely() } catch (_: Exception) {}
         captureThread = null
         captureHandler = null
+        currentCapW = 0
+        currentCapH = 0
     }
 
     override fun onDestroy() {
@@ -204,8 +360,8 @@ class ScreenCastService : Service() {
 
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Casting Screen to Mi TV")
-            .setContentText("Open Google Photos on your phone to view live on TV")
+            .setContentTitle("Casting Screen & Audio to Mi TV")
+            .setContentText("Rotate phone for fullscreen landscape on TV")
             .setSmallIcon(android.R.drawable.ic_menu_gallery)
             .setOngoing(true)
             .build()
@@ -214,6 +370,7 @@ class ScreenCastService : Service() {
     companion object {
         const val CHANNEL_ID = "phone_to_tv_cast_channel"
         const val NOTIF_ID = 1002
+        const val AUDIO_SAMPLE_RATE = 44100
         const val ACTION_STOP = "com.phonetotv.phone.STOP_CAST"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"

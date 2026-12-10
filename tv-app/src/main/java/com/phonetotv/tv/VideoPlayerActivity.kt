@@ -1,5 +1,7 @@
 package com.phonetotv.tv
 
+import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +15,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -27,9 +30,18 @@ class VideoPlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var osdToast: TextView
     private var player: ExoPlayer? = null
+    private var videoUrls: List<String> = emptyList()
+    private var lastTrackedIndex: Int = 0
 
+    private val resumePrefs by lazy { getSharedPreferences("video_resume_prefs", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val hideToastRunnable = Runnable { osdToast.visibility = View.GONE }
+    private val saveProgressRunnable = object : Runnable {
+        override fun run() {
+            saveCurrentPosition()
+            handler.postDelayed(this, 3000L)
+        }
+    }
 
     private val resizeModes = listOf(
         AspectRatioFrameLayout.RESIZE_MODE_FIT to "Screen: Fit",
@@ -62,6 +74,34 @@ class VideoPlayerActivity : AppCompatActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
+    private fun resumeKeyFor(url: String): String {
+        val path = try { Uri.parse(url).path } catch (_: Exception) { null }
+        return "pos_" + (if (!path.isNullOrEmpty()) path else url)
+    }
+
+    private fun getSavedPosition(url: String): Long {
+        val pos = resumePrefs.getLong(resumeKeyFor(url), 0L)
+        return if (pos >= 3_000L) pos else 0L
+    }
+
+    private fun savePositionFor(url: String, posMs: Long, durMs: Long) {
+        val key = resumeKeyFor(url)
+        val valueToSave = when {
+            durMs > 0L && posMs >= durMs - 5_000L -> 0L
+            posMs >= 3_000L -> posMs
+            else -> 0L
+        }
+        resumePrefs.edit().putLong(key, valueToSave).apply()
+    }
+
+    private fun saveCurrentPosition() {
+        val exo = player ?: return
+        val idx = exo.currentMediaItemIndex
+        if (idx in videoUrls.indices) {
+            savePositionFor(videoUrls[idx], exo.currentPosition, exo.duration)
+        }
+    }
+
     private fun initPlayer(urlsJson: String, startIdx: Int) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 45_000, 1_000, 2_000)
@@ -74,29 +114,62 @@ class VideoPlayerActivity : AppCompatActivity() {
             .build()
 
         val arr = JSONArray(urlsJson)
+        val urls = mutableListOf<String>()
         val items = mutableListOf<MediaItem>()
         for (i in 0 until arr.length()) {
-            items.add(MediaItem.fromUri(arr.getString(i)))
+            val u = arr.getString(i)
+            urls.add(u)
+            items.add(MediaItem.fromUri(u))
         }
+        videoUrls = urls
+
+        exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    val idx = exo.currentMediaItemIndex
+                    if (idx in videoUrls.indices) {
+                        savePositionFor(videoUrls[idx], 0L, 0L)
+                    }
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val newIdx = exo.currentMediaItemIndex
+                if (newIdx != lastTrackedIndex && newIdx in videoUrls.indices) {
+                    lastTrackedIndex = newIdx
+                    val saved = getSavedPosition(videoUrls[newIdx])
+                    if (saved > 3_000L && exo.currentPosition < 2_000L) {
+                        exo.seekTo(saved)
+                        showOsd("Resumed at ${fmtMs(saved)}")
+                    }
+                }
+            }
+        })
 
         if (items.isNotEmpty()) {
             val safeIdx = startIdx.coerceIn(0, items.lastIndex)
-            exo.setMediaItems(items, safeIdx, 0L)
+            lastTrackedIndex = safeIdx
+            val savedPos = getSavedPosition(videoUrls[safeIdx])
+            exo.setMediaItems(items, safeIdx, savedPos)
             exo.prepare()
             exo.playWhenReady = true
+            if (savedPos > 3_000L) {
+                showOsd("Resumed at ${fmtMs(savedPos)}")
+            }
         }
 
         playerView.player = exo
         playerView.controllerShowTimeoutMs = 2500
         playerView.resizeMode = resizeModes[resizeIdx].first
         player = exo
+        handler.postDelayed(saveProgressRunnable, 3000L)
     }
 
     private fun showOsd(msg: String) {
         osdToast.text = msg
         osdToast.visibility = View.VISIBLE
         handler.removeCallbacks(hideToastRunnable)
-        handler.postDelayed(hideToastRunnable, 1200)
+        handler.postDelayed(hideToastRunnable, 1500)
     }
 
     private fun fmtMs(ms: Long): String {
@@ -117,6 +190,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = if (dur > 0) (exo.currentPosition + 10_000L).coerceAtMost(dur) else exo.currentPosition + 10_000L
                     exo.seekTo(target)
+                    saveCurrentPosition()
                     showOsd("+10s  (${fmtMs(target)} / ${fmtMs(dur)})")
                     playerView.showController()
                     return true
@@ -125,6 +199,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
                     exo.seekTo(target)
+                    saveCurrentPosition()
                     showOsd("-10s  (${fmtMs(target)} / ${fmtMs(dur)})")
                     playerView.showController()
                     return true
@@ -132,6 +207,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                     if (exo.isPlaying) {
                         exo.pause()
+                        saveCurrentPosition()
                         showOsd("Paused")
                     } else {
                         exo.play()
@@ -154,6 +230,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_BACK -> {
+                    saveCurrentPosition()
                     finish()
                     return true
                 }
@@ -162,12 +239,20 @@ class VideoPlayerActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onPause() {
+        saveCurrentPosition()
+        super.onPause()
+    }
+
     override fun onStop() {
+        saveCurrentPosition()
         super.onStop()
         player?.pause()
     }
 
     override fun onDestroy() {
+        saveCurrentPosition()
+        handler.removeCallbacks(saveProgressRunnable)
         handler.removeCallbacks(hideToastRunnable)
         player?.release()
         player = null

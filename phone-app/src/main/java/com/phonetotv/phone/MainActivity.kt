@@ -30,6 +30,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var castScreenBtn: AppCompatButton
     private lateinit var permissionBtn: AppCompatButton
 
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        launchMediaProjectionPrompt()
+    }
+
     private val screenCastLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -94,14 +100,25 @@ class MainActivity : AppCompatActivity() {
                 refreshUi()
                 Toast.makeText(this, "Screen cast stopped.", Toast.LENGTH_SHORT).show()
             } else {
-                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                screenCastLauncher.launch(mgr.createScreenCaptureIntent())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    launchMediaProjectionPrompt()
+                }
             }
         }
 
         permissionBtn.setOnClickListener { requestStoragePermission() }
         requestNotificationPermissionIfNeeded()
         refreshUi()
+    }
+
+    private fun launchMediaProjectionPrompt() {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenCastLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
     override fun onResume() {
@@ -127,7 +144,8 @@ class MainActivity : AppCompatActivity() {
 
         if (MediaServerService.isRunning) {
             statusBadge.text = if (ScreenCastHolder.isCasting) {
-                "RUNNING  •  LIVE CASTING TO TV"
+                if (ScreenCastHolder.isAudioActive) "RUNNING  •  CASTING VIDEO + AUDIO"
+                else "RUNNING  •  LIVE CASTING TO TV"
             } else {
                 "RUNNING  •  HIGH-SPEED WI-FI"
             }
