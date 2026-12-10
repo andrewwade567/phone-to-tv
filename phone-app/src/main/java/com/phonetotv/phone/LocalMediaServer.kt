@@ -1,11 +1,15 @@
 package com.phonetotv.phone
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -52,10 +56,13 @@ class LocalMediaServer(private val context: Context) {
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             try {
+                s.tcpNoDelay = true
+                s.sendBufferSize = 512 * 1024
                 val reader = BufferedReader(InputStreamReader(BufferedInputStream(s.getInputStream())))
                 val requestLine = reader.readLine() ?: return
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
+                val method = parts[0].uppercase(Locale.US)
                 val rawTarget = parts[1]
 
                 val headers = mutableMapOf<String, String>()
@@ -72,18 +79,208 @@ class LocalMediaServer(private val context: Context) {
                 val qIdx = rawTarget.indexOf('?')
                 val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
                 val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
-                val out = s.getOutputStream()
+                val out = BufferedOutputStream(s.getOutputStream(), 256 * 1024)
 
                 when {
                     path == "/" || path == "/index.html" -> serveHtml(out)
+                    path == "/cast" -> serveCastHtml(out)
+                    path == "/api/cast/status" -> serveCastStatus(out)
+                    path == "/screen.mjpeg" -> serveScreenMjpeg(out)
+                    path == "/screen.jpg" -> serveScreenJpg(out)
                     path == "/api/shortcuts" -> serveJson(out, buildShortcutsJson())
                     path == "/api/list" -> serveList(out, parseQueryParam(query, "path"))
-                    path.startsWith("/media/") -> serveMedia(out, path.removePrefix("/media/"), headers["range"])
+                    path.startsWith("/thumb/") -> serveThumb(out, path.removePrefix("/thumb/"))
+                    path.startsWith("/media/") -> serveMedia(out, path.removePrefix("/media/"), headers["range"], method == "HEAD")
                     else -> sendText(out, 404, "Not Found")
                 }
             } catch (_: Exception) {
             }
         }
+    }
+
+
+    private fun serveCastStatus(out: OutputStream) {
+        val json = JSONObject()
+            .put("active", ScreenCastHolder.isCasting)
+            .put("hasFrame", ScreenCastHolder.latestJpeg != null)
+            .put("width", ScreenCastHolder.frameWidth)
+            .put("height", ScreenCastHolder.frameHeight)
+            .put("seq", ScreenCastHolder.frameSeq)
+            .toString()
+        serveJson(out, json)
+    }
+
+    private fun serveScreenJpg(out: OutputStream) {
+        val jpg = ScreenCastHolder.latestJpeg
+        if (!ScreenCastHolder.isCasting || jpg == null) {
+            sendText(out, 204, "No Content")
+            return
+        }
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(jpg)
+        out.flush()
+    }
+
+    private fun serveScreenMjpeg(out: OutputStream) {
+        val boundary = "phonetotvframe"
+        val header = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: multipart/x-mixed-replace; boundary=$boundary\r\n" +
+            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+            "Pragma: no-cache\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.flush()
+
+        var lastSentSeq = -1L
+        while (running && ScreenCastHolder.isCasting) {
+            val currentSeq = ScreenCastHolder.frameSeq
+            if (currentSeq == lastSentSeq) {
+                synchronized(ScreenCastHolder.frameLock) {
+                    try {
+                        ScreenCastHolder.frameLock.wait(400)
+                    } catch (_: InterruptedException) {
+                        return
+                    }
+                }
+            }
+            if (!running || !ScreenCastHolder.isCasting) break
+            val jpg = ScreenCastHolder.latestJpeg ?: continue
+            lastSentSeq = ScreenCastHolder.frameSeq
+            try {
+                val partHeader = "--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.size}\r\n\r\n"
+                out.write(partHeader.toByteArray(Charsets.UTF_8))
+                out.write(jpg)
+                out.write("\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+            } catch (_: Exception) {
+                break
+            }
+        }
+    }
+
+    private fun serveCastHtml(out: OutputStream) {
+        val html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Phone Cast</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; background: #000; color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  #stage {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #000;
+  }
+  #stage.live { display: flex; }
+  #castImg {
+    width: 100vw; height: 100vh; object-fit: contain; background: #000; display: block;
+  }
+  #waitWrap {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #070b14 0%, #0f172a 60%, #09182d 100%);
+    padding: 32px;
+  }
+  #waitWrap.hidden { display: none; }
+  .card {
+    max-width: 680px; width: 100%; background: rgba(19, 28, 46, 0.94);
+    border: 2px solid #25344f; border-radius: 22px; padding: 36px; text-align: left;
+  }
+  .pill {
+    display: inline-block; background: rgba(52, 211, 153, 0.16); color: #34d399;
+    padding: 5px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 800; letter-spacing: 0.04em;
+  }
+  h1 { font-size: 1.9rem; margin-top: 14px; font-weight: 800; }
+  p { color: #94a3b8; margin-top: 10px; font-size: 1.05rem; line-height: 1.5; }
+  .steps { margin-top: 22px; display: flex; flex-direction: column; gap: 12px; }
+  .step {
+    background: #0d1526; border: 1px solid #25344f; border-radius: 14px; padding: 14px 18px;
+    font-size: 1.05rem; color: #e2e8f0;
+  }
+  .step b { color: #34d399; }
+  .actions { margin-top: 26px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .btn {
+    background: #131c2e; color: #f8fafc; border: 3px solid #25344f; border-radius: 12px;
+    padding: 12px 22px; font-size: 1rem; font-weight: 700; cursor: pointer;
+  }
+  .btn:focus, .btn:hover {
+    outline: none; background: #facc15; color: #070b14; border-color: #ffffff;
+    transform: scale(1.05);
+  }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <img id="castImg" alt="Live Phone Screen">
+  </div>
+  <div id="waitWrap">
+    <div class="card">
+      <span class="pill">SAME WI-FI &bull; ZERO TV LOGIN</span>
+      <h1>Google Photos &mdash; Live Phone Cast</h1>
+      <p>Ready to display your phone screen directly inside this TV app.</p>
+      <div class="steps">
+        <div class="step"><b>1.</b> On your phone, open <b>Phone Media Server</b>.</div>
+        <div class="step"><b>2.</b> Tap <b>Cast Screen to TV (Google Photos)</b> &rarr; Tap <b>Start now</b>.</div>
+        <div class="step"><b>3.</b> Google Photos will open on your phone and appear live here automatically!</div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="backBtn" onclick="window.location.href='/'">Back to Phone Storage</button>
+      </div>
+    </div>
+  </div>
+<script>
+  const stage = document.getElementById('stage');
+  const waitWrap = document.getElementById('waitWrap');
+  const castImg = document.getElementById('castImg');
+  let isLive = false;
+
+  function startStream() {
+    if (isLive) return;
+    isLive = true;
+    waitWrap.classList.add('hidden');
+    stage.classList.add('live');
+    castImg.src = '/screen.mjpeg?t=' + Date.now();
+  }
+
+  function stopStream() {
+    if (!isLive) return;
+    isLive = false;
+    castImg.src = '';
+    stage.classList.remove('live');
+    waitWrap.classList.remove('hidden');
+    document.getElementById('backBtn').focus();
+  }
+
+  castImg.onerror = () => {
+    if (isLive) {
+      setTimeout(() => { if (isLive) castImg.src = '/screen.mjpeg?t=' + Date.now(); }, 700);
+    }
+  };
+
+  async function pollStatus() {
+    try {
+      const r = await fetch('/api/cast/status', { cache: 'no-store' });
+      const d = await r.json();
+      if (d.active) startStream();
+      else stopStream();
+    } catch (_) {}
+  }
+
+  document.getElementById('backBtn').focus();
+  pollStatus();
+  setInterval(pollStatus, 1000);
+</script>
+</body>
+</html>"""
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
     }
 
     private fun serveHtml(out: OutputStream) {
@@ -119,6 +316,37 @@ class LocalMediaServer(private val context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun serveThumb(out: OutputStream, rel: String) {
+        val file = safeResolve(rel)
+        if (file == null || !file.isFile) {
+            sendText(out, 404, "Not Found")
+            return
+        }
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 360 || bounds.outHeight / sample > 360) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (bmp != null) {
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+                bmp.recycle()
+                val bytes = baos.toByteArray()
+                val header = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${bytes.size}\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n"
+                out.write(header.toByteArray(Charsets.UTF_8))
+                out.write(bytes)
+                out.flush()
+                return
+            }
+        } catch (_: Exception) {
+        }
+        serveMedia(out, rel, null, false)
     }
 
     private fun buildShortcutsJson(): String {
@@ -182,7 +410,7 @@ class LocalMediaServer(private val context: Context) {
         serveJson(out, JSONObject().put("path", rel).put("items", items).toString())
     }
 
-    private fun serveMedia(out: OutputStream, rel: String, rangeHeader: String?) {
+    private fun serveMedia(out: OutputStream, rel: String, rangeHeader: String?, headOnly: Boolean) {
         val file = safeResolve(rel)
         if (file == null || !file.isFile) {
             sendText(out, 404, "File not found")
@@ -218,6 +446,10 @@ class LocalMediaServer(private val context: Context) {
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.UTF_8))
+        if (headOnly) {
+            out.flush()
+            return
+        }
 
         RandomAccessFile(file, "r").use { raf ->
             raf.seek(start)

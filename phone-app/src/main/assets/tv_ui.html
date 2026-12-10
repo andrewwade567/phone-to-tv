@@ -10,7 +10,7 @@
     --surface: #131c2e;
     --accent: #38bdf8;
     --focus: #facc15;
-    --focus-glow: rgba(250, 204, 21, 0.72);
+    --focus-glow: rgba(250, 204, 21, 0.78);
     --vlc: #ff8800;
     --text: #f8fafc;
     --muted: #94a3b8;
@@ -24,16 +24,13 @@
     min-height: 100vh;
     padding: 20px 28px 60px;
   }
-
-  /* Universal high-visibility TV Remote D-Pad Focus Ring */
   button:focus, select:focus, input:focus {
     outline: 4px solid var(--focus) !important;
     outline-offset: 2px !important;
-    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.35), 0 0 24px var(--focus-glow) !important;
+    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.35), 0 0 26px var(--focus-glow) !important;
     position: relative;
     z-index: 5;
   }
-
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
     gap: 14px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
@@ -73,92 +70,43 @@
   .sub { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
   .empty { grid-column: 1 / -1; text-align: center; padding: 54px 16px; color: var(--muted); font-size: 1.08rem; }
 
-  /* ================= PRO PHOTO VIEWER ================= */
-  .overlay {
-    position: fixed; inset: 0; background: #000; z-index: 1000;
-    display: none; flex-direction: column;
-  }
+  /* PRO PHOTO VIEWER */
+  .overlay { position: fixed; inset: 0; background: #000; z-index: 1000; display: none; flex-direction: column; }
   .overlay.open { display: flex; }
-  .photo-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 12px 20px; background: rgba(10, 15, 28, 0.9); border-bottom: 1px solid var(--border);
-  }
+  .photo-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: rgba(10, 15, 28, 0.9); border-bottom: 1px solid var(--border); }
   .photo-title { font-size: 1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .photo-meta { font-size: 0.82rem; color: var(--muted); margin-left: 10px; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .photo-stage {
-    flex: 1; display: flex; align-items: center; justify-content: center;
-    overflow: hidden; position: relative; padding: 8px;
-  }
-  .photo-stage img {
-    max-width: 100%; max-height: 100%; object-fit: contain;
-    transition: transform 0.2s ease;
-  }
-  .nav-arrow {
-    position: absolute; top: 50%; transform: translateY(-50%);
-    background: rgba(15, 23, 42, 0.82); color: #fff; border: 2px solid var(--border);
-    width: 56px; height: 78px; border-radius: 12px; font-size: 1.6rem; cursor: pointer;
-  }
+  .photo-stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; padding: 8px; }
+  .photo-stage img { max-width: 100%; max-height: 100%; object-fit: contain; transition: transform 0.2s ease; }
+  .nav-arrow { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(15, 23, 42, 0.82); color: #fff; border: 2px solid var(--border); width: 56px; height: 78px; border-radius: 12px; font-size: 1.6rem; cursor: pointer; }
   .nav-prev { left: 16px; }
   .nav-next { right: 16px; }
-  .filmstrip {
-    display: flex; gap: 8px; padding: 10px 18px; overflow-x: auto;
-    background: rgba(10, 15, 28, 0.95); border-top: 1px solid var(--border);
-  }
-  .film-item {
-    width: 78px; height: 52px; flex-shrink: 0; border-radius: 8px; overflow: hidden;
-    border: 2px solid transparent; cursor: pointer; opacity: 0.65; background: #111;
-  }
+  .filmstrip { display: flex; gap: 8px; padding: 10px 18px; overflow-x: auto; background: rgba(10, 15, 28, 0.95); border-top: 1px solid var(--border); }
+  .film-item { width: 78px; height: 52px; flex-shrink: 0; border-radius: 8px; overflow: hidden; border: 2px solid transparent; cursor: pointer; opacity: 0.65; background: #111; }
   .film-item.active, .film-item:focus { border-color: var(--focus); opacity: 1; }
   .film-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-  /* ================= VLC-STYLE FULLSCREEN VIDEO PLAYER ================= */
-  .vlc-wrap {
-    position: fixed; inset: 0; background: #000; z-index: 1100;
-    display: none; flex-direction: column; justify-content: space-between;
-  }
+  /* BROWSER FALLBACK VIDEO PLAYER (Mi TV App uses Native Hardware ExoPlayer) */
+  .vlc-wrap { position: fixed; inset: 0; background: #000; z-index: 1100; display: none; flex-direction: column; justify-content: space-between; }
   .vlc-wrap.open { display: flex; }
-  .vlc-video-box {
-    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden;
-  }
+  .vlc-video-box { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
   .vlc-video-box video { width: 100%; height: 100%; object-fit: contain; background: #000; }
   .vlc-hud { position: relative; z-index: 10; transition: opacity 0.25s ease; }
   .vlc-wrap.hud-hidden .vlc-hud { opacity: 0; pointer-events: none; }
-  .vlc-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 14px;
-    padding: 16px 24px;
-    background: linear-gradient(180deg, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0) 100%);
-  }
+  .vlc-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 24px; background: linear-gradient(180deg, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0) 100%); }
   .vlc-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .vlc-cone {
-    background: var(--vlc); color: #111; font-weight: 900; font-size: 0.78rem;
-    padding: 4px 9px; border-radius: 6px; letter-spacing: 0.04em; flex-shrink: 0;
-  }
+  .vlc-cone { background: var(--vlc); color: #111; font-weight: 900; font-size: 0.78rem; padding: 4px 9px; border-radius: 6px; flex-shrink: 0; }
   .vlc-title { font-size: 1.08rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .vlc-toast {
-    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    background: rgba(0, 0, 0, 0.85); border: 2px solid var(--vlc); color: #fff;
-    padding: 12px 24px; border-radius: 12px; font-size: 1.15rem; font-weight: 700;
-    z-index: 20; display: none;
-  }
-  .vlc-bottom {
-    padding: 14px 24px 20px;
-    background: linear-gradient(0deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.68) 70%, rgba(0,0,0,0) 100%);
-  }
-  /* Non-focusable visual progress bar so D-pad never gets trapped */
+  .vlc-toast { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0, 0, 0, 0.85); border: 2px solid var(--vlc); color: #fff; padding: 12px 24px; border-radius: 12px; font-size: 1.15rem; font-weight: 700; z-index: 20; display: none; }
+  .vlc-bottom { padding: 14px 24px 20px; background: linear-gradient(0deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.68) 70%, rgba(0,0,0,0) 100%); }
   .vlc-seek-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
   .vlc-time { font-family: monospace; font-size: 0.92rem; color: #e2e8f0; min-width: 58px; text-align: center; }
-  .vlc-progress-bg {
-    flex: 1; height: 10px; background: rgba(255,255,255,0.22); border-radius: 999px;
-    overflow: hidden; cursor: pointer;
-  }
+  .vlc-progress-bg { flex: 1; height: 10px; background: rgba(255,255,255,0.22); border-radius: 999px; overflow: hidden; cursor: pointer; }
   .vlc-progress-fill { height: 100%; width: 0%; background: var(--vlc); border-radius: 999px; }
   .vlc-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
   .vlc-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .vbtn {
-    background: rgba(255, 255, 255, 0.14); color: #fff; border: 2px solid rgba(255,255,255,0.22);
-    border-radius: 10px; padding: 9px 15px; font-size: 0.94rem; font-weight: 600; cursor: pointer;
-  }
+  .vbtn { background: rgba(255, 255, 255, 0.14); color: #fff; border: 2px solid rgba(255,255,255,0.22); border-radius: 10px; padding: 9px 15px; font-size: 0.94rem; font-weight: 600; cursor: pointer; }
   .vbtn.primary { background: var(--vlc); color: #111; border-color: var(--vlc); font-weight: 800; padding: 9px 22px; }
   .vbtn.on { background: rgba(255,136,0,0.32); border-color: var(--vlc); color: #ffd199; }
 </style>
@@ -168,12 +116,13 @@
 <header>
   <div class="brand">
     <h1>Phone to TV</h1>
-    <span class="badge">Local Wi-Fi Hub</span>
+    <span class="badge">HD Hardware Player</span>
   </div>
   <div class="controls">
     <button class="btn active" data-filter="all" onclick="setFilter('all')">All</button>
     <button class="btn" data-filter="image" onclick="setFilter('image')">Photos</button>
     <button class="btn" data-filter="video" onclick="setFilter('video')">Videos</button>
+    <button class="btn" style="border-color:#34d399;color:#34d399;font-weight:700;" onclick="window.location.href='/cast'">Google Photos Cast</button>
     <select id="sortSelect" onchange="renderGrid(false)">
       <option value="newest">Newest First</option>
       <option value="name">Name (A-Z)</option>
@@ -188,7 +137,6 @@
 <div id="status" class="status">Loading phone storage...</div>
 <div id="grid" class="grid"></div>
 
-<!-- PRO PHOTO VIEWER -->
 <div id="photoViewer" class="overlay">
   <div class="photo-top">
     <div style="display:flex;align-items:baseline;min-width:0;">
@@ -212,18 +160,11 @@
   <div id="filmstrip" class="filmstrip"></div>
 </div>
 
-<!-- VLC-STYLE VIDEO PLAYER (100% D-Pad Safe, No Slider Trap) -->
 <div id="vlcPlayer" class="vlc-wrap" onmousemove="wakeHud()" onclick="wakeHud()">
-  <div class="vlc-video-box">
-    <video id="vlcVideo" playsinline></video>
-  </div>
+  <div class="vlc-video-box"><video id="vlcVideo" playsinline></video></div>
   <div id="vlcToast" class="vlc-toast"></div>
-
   <div class="vlc-hud vlc-top">
-    <div class="vlc-brand">
-      <span class="vlc-cone">VLC MODE</span>
-      <div id="vlcTitle" class="vlc-title"></div>
-    </div>
+    <div class="vlc-brand"><span class="vlc-cone">VLC MODE</span><div id="vlcTitle" class="vlc-title"></div></div>
     <div class="vlc-group">
       <button class="vbtn" id="vlcAspectBtn" onclick="cycleAspect()">Screen: Fit</button>
       <button class="vbtn" id="vlcSpeedBtn" onclick="cycleSpeed()">1.0x</button>
@@ -231,13 +172,10 @@
       <button class="vbtn" onclick="closeVlcPlayer()">Close</button>
     </div>
   </div>
-
   <div class="vlc-hud vlc-bottom">
     <div class="vlc-seek-row">
       <span id="vlcCurTime" class="vlc-time">00:00</span>
-      <div class="vlc-progress-bg" onclick="clickProgress(event)">
-        <div id="vlcProgressFill" class="vlc-progress-fill"></div>
-      </div>
+      <div class="vlc-progress-bg" onclick="clickProgress(event)"><div id="vlcProgressFill" class="vlc-progress-fill"></div></div>
       <span id="vlcDurTime" class="vlc-time">00:00</span>
     </div>
     <div class="vlc-controls">
@@ -252,24 +190,20 @@
         <button class="vbtn" onclick="changeVol(-15)">Vol -</button>
         <button class="vbtn" id="vlcMuteBtn" onclick="toggleMute()">Vol 100%</button>
         <button class="vbtn" onclick="changeVol(15)">Vol +</button>
-        <button class="vbtn" id="vlcFullBtn" onclick="cycleAspect()">Full / Fit</button>
+        <button class="vbtn" id="vlcFullBtn" onclick="cycleAspect()">Screen: Fit</button>
       </div>
     </div>
   </div>
 </div>
 
 <script>
-let currentPath = "", allItems = [], visibleFiles = [], photoList = [], videoList = [];
+let currentPath = "", allItems = [], photoList = [], videoList = [];
 let currentFilter = "all";
 let photoIdx = -1, photoZoom = 1, photoRot = 0, slideTimer = null;
 let videoIdx = -1, hudTimer = null, toastTimer = null;
 const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 let speedIdx = 2;
-const aspects = [
-  { label: "Fit", fit: "contain" },
-  { label: "Full Crop", fit: "cover" },
-  { label: "Stretch", fit: "fill" }
-];
+const aspects = [{ label: "Fit", fit: "contain" }, { label: "Full Crop", fit: "cover" }, { label: "Stretch", fit: "fill" }];
 let aspectIdx = 0;
 const vlcVideo = document.getElementById("vlcVideo");
 
@@ -344,7 +278,6 @@ function renderGrid(autoFocusFirst) {
   else if (sort === "size") files.sort((a,b) => b.size - a.size);
   else files.sort((a,b) => a.name.localeCompare(b.name));
 
-  visibleFiles = files;
   photoList = files.filter(i => i.type === "image");
   videoList = files.filter(i => i.type === "video");
 
@@ -352,7 +285,7 @@ function renderGrid(autoFocusFirst) {
     `${dirs.length} folders  •  ${photoList.length} photos  •  ${videoList.length} videos`;
 
   const grid = document.getElementById("grid");
-  const combined = [...dirs, ...files].slice(0, 180);
+  const combined = [...dirs, ...files].slice(0, 150);
   if (!combined.length) {
     grid.innerHTML = `<div class="empty">No photos or videos in this folder.</div>`;
     return;
@@ -364,17 +297,16 @@ function renderGrid(autoFocusFirst) {
         <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">Folder</div></div>
       </button>`;
     }
-    const url = mediaUrl(item.path);
     if (item.type === "image") {
       const pIdx = photoList.indexOf(item);
       return `<button class="card" data-action="photo" data-idx="${pIdx}">
-        <div class="thumb"><img src="${url}" loading="lazy"><span class="pill">PHOTO</span></div>
+        <div class="thumb"><img src="${thumbUrl(item.path)}" loading="lazy"><span class="pill">PHOTO</span></div>
         <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
       </button>`;
     }
     const vIdx = videoList.indexOf(item);
     return `<button class="card" data-action="video" data-idx="${vIdx}">
-      <div class="thumb"><div class="thumb-icon">&#9658;</div><span class="pill video">VLC VIDEO</span></div>
+      <div class="thumb"><div class="thumb-icon">&#9658;</div><span class="pill video">HD VIDEO</span></div>
       <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
     </button>`;
   }).join("");
@@ -405,7 +337,7 @@ function renderFilmstrip() {
   strip.innerHTML = photoList.slice(start, end).map((item, offset) => {
     const idx = start + offset;
     return `<button class="film-item ${idx === photoIdx ? 'active' : ''}" data-action="photo" data-idx="${idx}">
-      <img src="${mediaUrl(item.path)}" loading="lazy">
+      <img src="${thumbUrl(item.path)}" loading="lazy">
     </button>`;
   }).join("");
 }
@@ -431,6 +363,13 @@ function closePhotoViewer() {
 
 function openVlc(idx) {
   if (idx < 0 || idx >= videoList.length) return;
+  if (window.AndroidTV && typeof window.AndroidTV.playVideoList === "function") {
+    const origin = window.location.origin;
+    const urls = videoList.map(v => origin + mediaUrl(v.path));
+    const names = videoList.map(v => v.name);
+    window.AndroidTV.playVideoList(JSON.stringify(urls), JSON.stringify(names), idx);
+    return;
+  }
   videoIdx = idx;
   const item = videoList[idx];
   document.getElementById("vlcTitle").textContent = `${item.name}  (${idx + 1}/${videoList.length})`;
@@ -439,8 +378,7 @@ function openVlc(idx) {
   vlcVideo.style.objectFit = aspects[aspectIdx].fit;
   document.getElementById("vlcPlayer").classList.add("open");
   vlcVideo.play().catch(() => {});
-  updatePlayBtn();
-  wakeHud();
+  updatePlayBtn(); wakeHud();
   document.getElementById("vlcPlayBtn").focus();
 }
 
@@ -462,8 +400,7 @@ function seekBy(sec) {
 function clickProgress(e) {
   if (!vlcVideo.duration) return;
   const rect = e.currentTarget.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  vlcVideo.currentTime = ratio * vlcVideo.duration;
+  vlcVideo.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * vlcVideo.duration;
   wakeHud();
 }
 function stepVideo(delta) { if (videoList.length) openVlc((videoIdx + delta + videoList.length) % videoList.length); }
@@ -490,8 +427,7 @@ function changeVol(delta) {
   const next = Math.max(0, Math.min(100, Math.round(vlcVideo.volume * 100) + delta));
   vlcVideo.volume = next / 100;
   document.getElementById("vlcMuteBtn").textContent = "Vol " + next + "%";
-  showVlcToast("Vol " + next + "%");
-  wakeHud();
+  showVlcToast("Vol " + next + "%"); wakeHud();
 }
 function toggleMute() {
   vlcVideo.muted = !vlcVideo.muted;
@@ -514,9 +450,7 @@ function showVlcToast(msg) {
 vlcVideo.addEventListener("timeupdate", () => {
   document.getElementById("vlcCurTime").textContent = fmtTime(vlcVideo.currentTime);
   document.getElementById("vlcDurTime").textContent = fmtTime(vlcVideo.duration);
-  if (vlcVideo.duration) {
-    document.getElementById("vlcProgressFill").style.width = ((vlcVideo.currentTime / vlcVideo.duration) * 100) + "%";
-  }
+  if (vlcVideo.duration) document.getElementById("vlcProgressFill").style.width = ((vlcVideo.currentTime / vlcVideo.duration) * 100) + "%";
 });
 vlcVideo.addEventListener("play", updatePlayBtn);
 vlcVideo.addEventListener("pause", updatePlayBtn);
@@ -535,6 +469,8 @@ document.addEventListener("keydown", e => {
   if (vlcOpen) {
     wakeHud();
     if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); closeVlcPlayer(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); seekBy(10); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); seekBy(-10); }
     else if (e.key === " " || (e.key === "Enter" && document.activeElement.tagName !== "BUTTON")) { e.preventDefault(); togglePlay(); }
     return;
   }
@@ -549,6 +485,7 @@ document.addEventListener("keydown", e => {
 });
 
 function mediaUrl(p) { return "/media/" + p.split("/").map(encodeURIComponent).join("/"); }
+function thumbUrl(p) { return "/thumb/" + p.split("/").map(encodeURIComponent).join("/"); }
 function esc(s) { return String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m])); }
 init();
 </script>

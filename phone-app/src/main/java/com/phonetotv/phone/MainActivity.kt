@@ -1,17 +1,21 @@
 package com.phonetotv.phone
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
-import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatButton
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.net.Inet4Address
@@ -22,8 +26,35 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusBadge: TextView
     private lateinit var ipDisplay: TextView
     private lateinit var fullUrlHint: TextView
-    private lateinit var toggleServerBtn: Button
-    private lateinit var permissionBtn: Button
+    private lateinit var toggleServerBtn: AppCompatButton
+    private lateinit var castScreenBtn: AppCompatButton
+    private lateinit var permissionBtn: AppCompatButton
+
+    private val screenCastLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            if (!MediaServerService.isRunning) {
+                ContextCompat.startForegroundService(this, Intent(this, MediaServerService::class.java))
+                MediaServerService.isRunning = true
+            }
+            val castIntent = Intent(this, ScreenCastService::class.java).apply {
+                putExtra(ScreenCastService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenCastService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, castIntent)
+            ScreenCastHolder.isCasting = true
+            refreshUi()
+            Toast.makeText(
+                this,
+                "Casting live to Mi TV! Opening Google Photos...",
+                Toast.LENGTH_LONG
+            ).show()
+            launchGooglePhotosApp()
+        } else {
+            Toast.makeText(this, "Screen cast cancelled.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,12 +64,17 @@ class MainActivity : AppCompatActivity() {
         ipDisplay = findViewById(R.id.ipDisplay)
         fullUrlHint = findViewById(R.id.fullUrlHint)
         toggleServerBtn = findViewById(R.id.toggleServerBtn)
+        castScreenBtn = findViewById(R.id.castScreenBtn)
         permissionBtn = findViewById(R.id.permissionBtn)
 
         toggleServerBtn.setOnClickListener {
             if (MediaServerService.isRunning) {
                 stopService(Intent(this, MediaServerService::class.java))
                 MediaServerService.isRunning = false
+                if (ScreenCastHolder.isCasting) {
+                    stopService(Intent(this, ScreenCastService::class.java))
+                    ScreenCastHolder.clear()
+                }
             } else {
                 if (!hasStoragePermission()) {
                     requestStoragePermission()
@@ -51,6 +87,18 @@ class MainActivity : AppCompatActivity() {
             refreshUi()
         }
 
+        castScreenBtn.setOnClickListener {
+            if (ScreenCastHolder.isCasting) {
+                stopService(Intent(this, ScreenCastService::class.java))
+                ScreenCastHolder.clear()
+                refreshUi()
+                Toast.makeText(this, "Screen cast stopped.", Toast.LENGTH_SHORT).show()
+            } else {
+                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCastLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+        }
+
         permissionBtn.setOnClickListener { requestStoragePermission() }
         requestNotificationPermissionIfNeeded()
         refreshUi()
@@ -61,13 +109,28 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
     }
 
+    private fun launchGooglePhotosApp() {
+        try {
+            val gPhotosIntent = packageManager.getLaunchIntentForPackage("com.google.android.apps.photos")
+            if (gPhotosIntent != null) {
+                gPhotosIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(gPhotosIntent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun refreshUi() {
         val ip = getLocalWifiIp()
         ipDisplay.text = ip
         fullUrlHint.text = "Browser URL: http://$ip:${LocalMediaServer.PORT}"
 
         if (MediaServerService.isRunning) {
-            statusBadge.text = "RUNNING  •  READY FOR MI TV"
+            statusBadge.text = if (ScreenCastHolder.isCasting) {
+                "RUNNING  •  LIVE CASTING TO TV"
+            } else {
+                "RUNNING  •  HIGH-SPEED WI-FI"
+            }
             statusBadge.setTextColor(ContextCompat.getColor(this, R.color.green_on))
             toggleServerBtn.text = "Stop Server"
             toggleServerBtn.background = ContextCompat.getDrawable(this, R.drawable.btn_stop)
@@ -78,6 +141,16 @@ class MainActivity : AppCompatActivity() {
             toggleServerBtn.text = "Start Server"
             toggleServerBtn.background = ContextCompat.getDrawable(this, R.drawable.btn_start)
             toggleServerBtn.setTextColor(ContextCompat.getColor(this, R.color.bg_deep))
+        }
+
+        if (ScreenCastHolder.isCasting) {
+            castScreenBtn.text = "Stop Screen Cast"
+            castScreenBtn.background = ContextCompat.getDrawable(this, R.drawable.btn_stop)
+            castScreenBtn.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        } else {
+            castScreenBtn.text = "Cast Screen to TV (Google Photos)"
+            castScreenBtn.background = ContextCompat.getDrawable(this, R.drawable.btn_cast)
+            castScreenBtn.setTextColor(ContextCompat.getColor(this, R.color.bg_deep))
         }
 
         permissionBtn.text = if (hasStoragePermission()) "Storage Access Granted" else "Grant All Storage Access"

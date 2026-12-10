@@ -60,23 +60,44 @@
             android:textColor="@color/text_muted"
             android:textSize="13sp" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/toggleServerBtn"
             android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="24dp"
+            android:layout_height="54dp"
+            android:layout_marginTop="22dp"
             android:background="@drawable/btn_start"
             android:text="Start Server"
             android:textAllCaps="false"
             android:textColor="@color/bg_deep"
-            android:textSize="18sp"
+            android:textSize="17sp"
             android:textStyle="bold" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/castScreenBtn"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/btn_cast"
+            android:text="Cast Screen to TV (Google Photos)"
+            android:textAllCaps="false"
+            android:textColor="@color/bg_deep"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/castHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Mirrors your phone's Google Photos directly into the Mi TV app over same Wi-Fi"
+            android:textColor="@color/text_muted"
+            android:textSize="12sp" />
+
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/permissionBtn"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginTop="12dp"
+            android:layout_height="46dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/btn_outline"
             android:text="Grant All Storage Access"
             android:textAllCaps="false"

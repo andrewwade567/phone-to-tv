@@ -1,0 +1,182 @@
+package com.phonetotv.tv
+
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import android.widget.TextView
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import org.json.JSONArray
+import java.util.Locale
+
+@OptIn(UnstableApi::class)
+class VideoPlayerActivity : AppCompatActivity() {
+
+    private lateinit var playerView: PlayerView
+    private lateinit var osdToast: TextView
+    private var player: ExoPlayer? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val hideToastRunnable = Runnable { osdToast.visibility = View.GONE }
+
+    private val resizeModes = listOf(
+        AspectRatioFrameLayout.RESIZE_MODE_FIT to "Screen: Fit",
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Screen: Full Zoom",
+        AspectRatioFrameLayout.RESIZE_MODE_FILL to "Screen: Stretch"
+    )
+    private var resizeIdx = 0
+
+    private val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+    private var speedIdx = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_video_player)
+        enableImmersiveFullscreen()
+
+        playerView = findViewById(R.id.playerView)
+        osdToast = findViewById(R.id.osdToast)
+
+        val urlsJson = intent.getStringExtra(EXTRA_URLS) ?: "[]"
+        val startIdx = intent.getIntExtra(EXTRA_INDEX, 0)
+        initPlayer(urlsJson, startIdx)
+    }
+
+    private fun enableImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    private fun initPlayer(urlsJson: String, startIdx: Int) {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 45_000, 1_000, 2_000)
+            .build()
+
+        val exo = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
+
+        val arr = JSONArray(urlsJson)
+        val items = mutableListOf<MediaItem>()
+        for (i in 0 until arr.length()) {
+            items.add(MediaItem.fromUri(arr.getString(i)))
+        }
+
+        if (items.isNotEmpty()) {
+            val safeIdx = startIdx.coerceIn(0, items.lastIndex)
+            exo.setMediaItems(items, safeIdx, 0L)
+            exo.prepare()
+            exo.playWhenReady = true
+        }
+
+        playerView.player = exo
+        playerView.controllerShowTimeoutMs = 2500
+        playerView.resizeMode = resizeModes[resizeIdx].first
+        player = exo
+    }
+
+    private fun showOsd(msg: String) {
+        osdToast.text = msg
+        osdToast.visibility = View.VISIBLE
+        handler.removeCallbacks(hideToastRunnable)
+        handler.postDelayed(hideToastRunnable, 1200)
+    }
+
+    private fun fmtMs(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%02d:%02d", m, s)
+    }
+
+    // Intercept TV Remote keys directly BEFORE PlayerView so Right/Left ALWAYS Fast-Forward / Rewind!
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val exo = player
+        if (event.action == KeyEvent.ACTION_DOWN && exo != null) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    val dur = exo.duration.coerceAtLeast(0L)
+                    val target = if (dur > 0) (exo.currentPosition + 10_000L).coerceAtMost(dur) else exo.currentPosition + 10_000L
+                    exo.seekTo(target)
+                    showOsd("+10s  (${fmtMs(target)} / ${fmtMs(dur)})")
+                    playerView.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    val dur = exo.duration.coerceAtLeast(0L)
+                    val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
+                    exo.seekTo(target)
+                    showOsd("-10s  (${fmtMs(target)} / ${fmtMs(dur)})")
+                    playerView.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (exo.isPlaying) {
+                        exo.pause()
+                        showOsd("Paused")
+                    } else {
+                        exo.play()
+                        showOsd("Playing")
+                    }
+                    playerView.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    resizeIdx = (resizeIdx + 1) % resizeModes.size
+                    playerView.resizeMode = resizeModes[resizeIdx].first
+                    showOsd(resizeModes[resizeIdx].second)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    speedIdx = (speedIdx + 1) % speeds.size
+                    val spd = speeds[speedIdx]
+                    exo.playbackParameters = PlaybackParameters(spd)
+                    showOsd("Speed: ${spd}x")
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    finish()
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        player?.pause()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(hideToastRunnable)
+        player?.release()
+        player = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_URLS = "extra_urls"
+        const val EXTRA_NAMES = "extra_names"
+        const val EXTRA_INDEX = "extra_index"
+    }
+}

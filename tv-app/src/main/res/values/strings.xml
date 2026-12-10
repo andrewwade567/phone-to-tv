@@ -2,11 +2,11 @@
 <resources>
     <string name="app_name">Phone to TV</string>
     <string name="connect_title">Phone Storage (Wi-Fi)</string>
-    <string name="connect_subtitle">Enter your Phone IP address for Photos &amp; VLC Video Player</string>
+    <string name="connect_subtitle">Enter your Phone IP address for Photos &amp; Smooth Hardware Video Player</string>
     <string name="ip_hint">e.g. 192.168.1.12</string>
     <string name="btn_connect">Connect Phone Storage</string>
-    <string name="gphotos_title">Google Photos</string>
-    <string name="gphotos_subtitle">Opens securely in TV Chrome / Custom Tab so Google Sign-In works without security errors</string>
-    <string name="btn_gphotos">Sign In to Google Photos</string>
+    <string name="gphotos_title">Google Photos (Phone Cast)</string>
+    <string name="gphotos_subtitle">Mirror your phone's Google Photos live inside this TV app over the same Wi-Fi — zero TV login needed</string>
+    <string name="btn_gphotos">Open Google Photos Cast</string>
     <string name="recent_label">Recent Phones</string>
 </resources>

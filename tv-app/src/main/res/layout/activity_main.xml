@@ -8,6 +8,8 @@
         android:id="@+id/connectContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:gravity="center"
         android:orientation="vertical"
         android:padding="28dp">
@@ -24,16 +26,19 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:gravity="center"
             android:orientation="horizontal">
 
-            <!-- Left Card: Phone Storage -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="14dp"
                 android:layout_weight="1.2"
                 android:background="@drawable/card_bg"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:orientation="vertical"
                 android:padding="28dp">
 
@@ -43,7 +48,7 @@
                     android:background="#2638BDF8"
                     android:paddingHorizontal="12dp"
                     android:paddingVertical="4dp"
-                    android:text="LOCAL WI-FI  •  VLC PLAYER"
+                    android:text="LOCAL WI-FI  •  HD HARDWARE PLAYER"
                     android:textColor="@color/accent"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -80,17 +85,17 @@
                     android:textColorHint="@color/text_muted"
                     android:textSize="20sp" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/connectBtn"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="54dp"
                     android:layout_marginTop="16dp"
                     android:background="@drawable/btn_primary"
                     android:focusable="true"
                     android:text="@string/btn_connect"
                     android:textAllCaps="false"
                     android:textColor="@color/bg_deep"
-                    android:textSize="16sp"
+                    android:textSize="17sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -117,16 +122,19 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:orientation="horizontal" />
             </LinearLayout>
 
-            <!-- Right Card: Google Photos via Secure Browser Tab -->
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_marginStart="14dp"
                 android:layout_weight="0.9"
                 android:background="@drawable/card_bg"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
                 android:padding="28dp">
@@ -137,7 +145,7 @@
                     android:background="#2634D399"
                     android:paddingHorizontal="12dp"
                     android:paddingVertical="4dp"
-                    android:text="CLOUD SYNC  •  SECURE LOGIN"
+                    android:text="SAME WI-FI  •  ZERO TV LOGIN"
                     android:textColor="@color/gphotos_green"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -159,7 +167,7 @@
                     android:textColor="@color/text_muted"
                     android:textSize="14sp" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/googlePhotosBtn"
                     android:layout_width="match_parent"
                     android:layout_height="54dp"
@@ -169,13 +177,12 @@
                     android:text="@string/btn_gphotos"
                     android:textAllCaps="false"
                     android:textColor="@color/bg_deep"
-                    android:textSize="16sp"
+                    android:textSize="17sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 100% Fullscreen WebView — ZERO top bar / ZERO visible buttons at top -->
     <WebView
         android:id="@+id/tvWebView"
         android:layout_width="match_parent"

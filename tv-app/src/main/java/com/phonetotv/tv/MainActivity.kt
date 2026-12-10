@@ -7,18 +7,19 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatButton
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -29,8 +30,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var connectContainer: LinearLayout
     private lateinit var ipInput: EditText
-    private lateinit var connectBtn: Button
-    private lateinit var googlePhotosBtn: Button
+    private lateinit var connectBtn: AppCompatButton
+    private lateinit var googlePhotosBtn: AppCompatButton
     private lateinit var errorText: TextView
     private lateinit var recentTitle: TextView
     private lateinit var recentContainer: LinearLayout
@@ -53,13 +54,27 @@ class MainActivity : AppCompatActivity() {
         recentContainer = findViewById(R.id.recentContainer)
         webView = findViewById(R.id.tvWebView)
 
+        attachFocusZoom(connectBtn)
+        attachFocusZoom(googlePhotosBtn)
+        attachFocusZoom(ipInput)
+
         setupWebView()
         ipInput.setText(prefs.getString("last_ip", "") ?: "")
         renderRecentIps()
 
         connectBtn.setOnClickListener { connectToEnteredIp() }
-        googlePhotosBtn.setOnClickListener { openGooglePhotosSecurely() }
+        googlePhotosBtn.setOnClickListener { openPhoneScreenCast() }
         ipInput.requestFocus()
+    }
+
+    private fun attachFocusZoom(view: View) {
+        view.setOnFocusChangeListener { v, hasFocus ->
+            v.animate()
+                .scaleX(if (hasFocus) 1.05f else 1.0f)
+                .scaleY(if (hasFocus) 1.05f else 1.0f)
+                .setDuration(110)
+                .start()
+        }
     }
 
     private fun enableImmersiveFullscreen() {
@@ -68,6 +83,20 @@ class MainActivity : AppCompatActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    inner class TvJsBridge {
+        @JavascriptInterface
+        fun playVideoList(urlsJson: String, namesJson: String, startIndex: Int) {
+            runOnUiThread {
+                val intent = Intent(this@MainActivity, VideoPlayerActivity::class.java).apply {
+                    putExtra(VideoPlayerActivity.EXTRA_URLS, urlsJson)
+                    putExtra(VideoPlayerActivity.EXTRA_NAMES, namesJson)
+                    putExtra(VideoPlayerActivity.EXTRA_INDEX, startIndex)
+                }
+                startActivity(intent)
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -80,6 +109,7 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
         }
+        webView.addJavascriptInterface(TvJsBridge(), "AndroidTV")
         webView.setBackgroundColor(ContextCompat.getColor(this, R.color.bg_deep))
         webView.webChromeClient = WebChromeClient()
         webView.webViewClient = object : WebViewClient() {
@@ -117,24 +147,20 @@ class MainActivity : AppCompatActivity() {
         webView.requestFocus()
     }
 
-    private fun openGooglePhotosSecurely() {
-        val uri = Uri.parse("https://photos.google.com/")
-        try {
-            val customTabs = CustomTabsIntent.Builder()
-                .setShowTitle(false)
-                .build()
-            customTabs.launchUrl(this, uri)
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, uri))
-            } catch (_: Exception) {
-                Toast.makeText(
-                    this,
-                    "Install a TV browser (like TV Bro) from Play Store to sign in to Google Photos.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+    private fun openPhoneScreenCast() {
+        val raw = ipInput.text.toString().trim()
+            .ifEmpty { prefs.getString("last_ip", "") ?: "" }
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore("/")
+        if (raw.isEmpty()) {
+            showError("Enter your phone's IP address first (e.g. 192.168.1.12)")
+            ipInput.requestFocus()
+            return
         }
+        val baseUrl = if (raw.contains(":")) "http://$raw" else "http://$raw:8080"
+        saveRecentIp(raw)
+        openPhoneStorage("$baseUrl/cast")
     }
 
     private fun showConnectScreen(errorMessage: String? = null) {
@@ -169,7 +195,7 @@ class MainActivity : AppCompatActivity() {
         }
         recentTitle.visibility = View.VISIBLE
         items.forEach { ip ->
-            val btn = Button(this).apply {
+            val btn = AppCompatButton(this).apply {
                 text = ip
                 isAllCaps = false
                 textSize = 14f
@@ -186,6 +212,7 @@ class MainActivity : AppCompatActivity() {
                     openPhoneStorage(url)
                 }
             }
+            attachFocusZoom(btn)
             recentContainer.addView(btn)
         }
     }
