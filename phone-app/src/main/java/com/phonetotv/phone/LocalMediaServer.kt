@@ -86,7 +86,7 @@ class LocalMediaServer(private val context: Context) {
                     path == "/" || path == "/index.html" -> serveHtml(out)
                     path == "/cast" -> serveCastHtml(out)
                     path == "/api/cast/status" -> serveCastStatus(out)
-                    path == "/screen.mjpeg" -> serveScreenMjpeg(out)
+                    path == "/screen.mjpeg" -> { s.sendBufferSize = 64 * 1024; serveScreenMjpeg(BufferedOutputStream(s.getOutputStream(), 32 * 1024)) }
                     path == "/screen.jpg" -> serveScreenJpg(out)
                     path == "/screen.wav" -> serveScreenWav(out)
                     path == "/screen.pcm" -> serveScreenPcm(out)

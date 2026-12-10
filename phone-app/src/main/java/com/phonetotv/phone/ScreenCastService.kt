@@ -13,7 +13,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
@@ -46,6 +48,18 @@ class ScreenCastService : Service() {
     private var displayManager: DisplayManager? = null
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
+
+    // Reusable buffers to avoid per-frame GC stutter on phone
+    private var reusableRawBitmap: Bitmap? = null
+    private var reusableCropBitmap: Bitmap? = null
+    private var reusableCropCanvas: Canvas? = null
+    private val reusableBaos = ByteArrayOutputStream(48 * 1024)
+    private val srcRect = Rect()
+    private val dstRect = Rect()
+
+    // Cached auto-crop rect (recomputed every 10 frames in landscape)
+    private var cropFrameCounter: Int = 0
+    private var cachedCropRect: Rect? = null
 
     @Volatile
     private var audioRunning: Boolean = false
@@ -171,7 +185,8 @@ class ScreenCastService : Service() {
 
     private fun computeCaptureSize(): Triple<Int, Int, Int> {
         val (rawW, rawH, dpi) = getRealDisplayDimensions()
-        val maxSide = if (rawW > rawH) 1280.0 else 960.0
+        // Balanced crisp HD resolution for fast 25-30 FPS encoding + smooth TV decoding
+        val maxSide = if (rawW > rawH) 960.0 else 760.0
         val scale = minOf(1.0, maxSide / maxOf(rawW, rawH).toDouble())
         val capW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(320)
         val capH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(320)
@@ -179,7 +194,7 @@ class ScreenCastService : Service() {
     }
 
     private fun buildImageReader(capW: Int, capH: Int, handler: Handler): ImageReader {
-        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
         reader.setOnImageAvailableListener({ r ->
             val image = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
             try {
@@ -192,7 +207,8 @@ class ScreenCastService : Service() {
                     }
                 }
 
-                if (now - lastEncodeMs < 60L) return@setOnImageAvailableListener
+                // Target ~30 FPS (33ms interval) for smooth motion
+                if (now - lastEncodeMs < 33L) return@setOnImageAvailableListener
                 lastEncodeMs = now
 
                 val imgW = image.width
@@ -206,26 +222,52 @@ class ScreenCastService : Service() {
                 val rowPadding = rowStride - pixelStride * imgW
                 val paddedWidth = imgW + rowPadding / pixelStride
 
-                val rawBitmap = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888)
-                rawBitmap.copyPixelsFromBuffer(buffer)
+                var rawBmp = reusableRawBitmap
+                if (rawBmp == null || rawBmp.isRecycled || rawBmp.width != paddedWidth || rawBmp.height != imgH) {
+                    try { rawBmp?.recycle() } catch (_: Exception) {}
+                    rawBmp = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888)
+                    reusableRawBitmap = rawBmp
+                    cachedCropRect = null
+                    cropFrameCounter = 0
+                }
+                rawBmp.copyPixelsFromBuffer(buffer)
 
-                val finalBitmap = if (paddedWidth != imgW) {
-                    val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, imgW, imgH)
-                    rawBitmap.recycle()
-                    cropped
+                // Recompute black-border auto-crop every 10 frames in landscape
+                val cropRect = if (imgW > imgH) {
+                    if (cachedCropRect == null || cropFrameCounter % 10 == 0) {
+                        cachedCropRect = detectBlackBorderCrop(rawBmp, imgW, imgH)
+                    }
+                    cropFrameCounter++
+                    cachedCropRect
                 } else {
-                    rawBitmap
+                    cachedCropRect = null
+                    null
                 }
 
-                val outputBitmap = if (imgW > imgH) autoCropBlackBorders(finalBitmap) else finalBitmap
-                val outW = outputBitmap.width
-                val outH = outputBitmap.height
-                val baos = ByteArrayOutputStream(64 * 1024)
-                outputBitmap.compress(Bitmap.CompressFormat.JPEG, 74, baos)
-                if (outputBitmap !== finalBitmap) outputBitmap.recycle()
-                finalBitmap.recycle()
+                val targetLeft = cropRect?.left ?: 0
+                val targetTop = cropRect?.top ?: 0
+                val targetW = cropRect?.width() ?: imgW
+                val targetH = cropRect?.height() ?: imgH
 
-                ScreenCastHolder.updateFrame(baos.toByteArray(), outW, outH)
+                val bmpToEncode: Bitmap = if (targetLeft == 0 && targetTop == 0 && targetW == paddedWidth && targetH == imgH) {
+                    rawBmp
+                } else {
+                    var cropBmp = reusableCropBitmap
+                    if (cropBmp == null || cropBmp.isRecycled || cropBmp.width != targetW || cropBmp.height != targetH) {
+                        try { cropBmp?.recycle() } catch (_: Exception) {}
+                        cropBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        reusableCropBitmap = cropBmp
+                        reusableCropCanvas = Canvas(cropBmp)
+                    }
+                    srcRect.set(targetLeft, targetTop, targetLeft + targetW, targetTop + targetH)
+                    dstRect.set(0, 0, targetW, targetH)
+                    reusableCropCanvas?.drawBitmap(rawBmp, srcRect, dstRect, null)
+                    cropBmp
+                }
+
+                reusableBaos.reset()
+                bmpToEncode.compress(Bitmap.CompressFormat.JPEG, 58, reusableBaos)
+                ScreenCastHolder.updateFrame(reusableBaos.toByteArray(), targetW, targetH)
             } catch (_: Exception) {
             } finally {
                 try { image.close() } catch (_: Exception) {}
@@ -234,7 +276,6 @@ class ScreenCastService : Service() {
         return reader
     }
 
-
     private fun isDarkPixel(px: Int): Boolean {
         val r = (px ushr 16) and 0xFF
         val g = (px ushr 8) and 0xFF
@@ -242,15 +283,12 @@ class ScreenCastService : Service() {
         return r < 18 && g < 18 && b < 18
     }
 
-    // Automatically removes baked-in black borders around landscape videos so they fill 100% of the TV screen
-    private fun autoCropBlackBorders(bmp: Bitmap): Bitmap {
-        val w = bmp.width
-        val h = bmp.height
-        if (w < 120 || h < 120) return bmp
+    private fun detectBlackBorderCrop(bmp: Bitmap, w: Int, h: Int): Rect? {
+        if (w < 120 || h < 120) return null
 
         val ys = intArrayOf(h / 4, h / 2, (h * 3) / 4)
         val xs = intArrayOf(w / 4, w / 2, (w * 3) / 4)
-        val step = 4
+        val step = 6
 
         var left = 0
         while (left < w / 3) {
@@ -296,13 +334,9 @@ class ScreenCastService : Service() {
         val cropH = (bottom - top + 1) and 1.inv()
         val hasRealBorder = left >= 10 || (w - 1 - right) >= 10 || top >= 10 || (h - 1 - bottom) >= 10
         if (!hasRealBorder || cropW < (w * 45) / 100 || cropH < (h * 45) / 100) {
-            return bmp
+            return null
         }
-        return try {
-            Bitmap.createBitmap(bmp, left, top, cropW, cropH)
-        } catch (_: Exception) {
-            bmp
-        }
+        return Rect(left, top, left + cropW, top + cropH)
     }
 
     // Called ONCE per MediaProjection token (Android 14/15 forbids calling createVirtualDisplay twice!)
@@ -329,7 +363,6 @@ class ScreenCastService : Service() {
         )
     }
 
-    // Safely resizes the EXISTING VirtualDisplay in-place on rotation (never recreates VirtualDisplay!)
     private fun resizeVirtualDisplayIfNeeded() {
         val vd = virtualDisplay ?: return
         val handler = captureHandler ?: return
@@ -342,6 +375,8 @@ class ScreenCastService : Service() {
             val newReader = buildImageReader(newW, newH, handler)
             currentCapW = newW
             currentCapH = newH
+            cachedCropRect = null
+            cropFrameCounter = 0
             imageReader = newReader
             vd.setSurface(newReader.surface)
             vd.resize(newW, newH, dpi)
@@ -479,6 +514,12 @@ class ScreenCastService : Service() {
         try { captureThread?.quitSafely() } catch (_: Exception) {}
         captureThread = null
         captureHandler = null
+        try { reusableRawBitmap?.recycle() } catch (_: Exception) {}
+        reusableRawBitmap = null
+        try { reusableCropBitmap?.recycle() } catch (_: Exception) {}
+        reusableCropBitmap = null
+        reusableCropCanvas = null
+        cachedCropRect = null
         currentCapW = 0
         currentCapH = 0
         lastRotation = -1
@@ -506,7 +547,7 @@ class ScreenCastService : Service() {
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Casting Screen & TV-Only Audio")
-            .setContentText("Rotate phone or press Right arrow on TV remote for fullscreen")
+            .setContentText("Smooth 30 FPS mode active")
             .setSmallIcon(android.R.drawable.ic_menu_gallery)
             .setOngoing(true)
             .build()
