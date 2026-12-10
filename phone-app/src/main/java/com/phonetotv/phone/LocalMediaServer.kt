@@ -262,12 +262,10 @@ class LocalMediaServer(private val context: Context) {
   #stage.live { display: flex; }
   #castImg {
     width: 100vw; height: 100vh; object-fit: contain; background: #000; display: block;
-    transition: transform 0.2s ease;
+    transition: transform 0.18s ease;
   }
-  #castImg.zoom { object-fit: cover; }
-  #castImg.rot90 { width: 100vh; height: 100vw; transform: rotate(90deg); }
-  #castImg.rot180 { transform: rotate(180deg); }
-  #castImg.rot270 { width: 100vh; height: 100vw; transform: rotate(270deg); }
+  #castImg.cover { object-fit: cover; }
+  #castImg.stretch { object-fit: fill; }
   #osd {
     position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
     background: rgba(10, 15, 28, 0.9); border: 2px solid #facc15; color: #facc15;
@@ -317,13 +315,13 @@ class LocalMediaServer(private val context: Context) {
   </div>
   <div id="waitWrap">
     <div class="card">
-      <span class="pill">SAME WI-FI &bull; TV-ONLY AUDIO &bull; AUTO-ROTATE</span>
+      <span class="pill">SAME WI-FI &bull; AUTO-CROP FULLSCREEN &bull; TV AUDIO</span>
       <h1>Google Photos &mdash; Live Phone Cast</h1>
-      <p>Rotate your phone to landscape (or press Right arrow on TV remote) for fullscreen video.</p>
+      <p>Automatically crops black borders in landscape so videos fill 100% of your TV screen.</p>
       <div class="steps">
         <div class="step"><b>1.</b> On your phone, open <b>Phone Media Server</b>.</div>
         <div class="step"><b>2.</b> Tap <b>Cast Screen to TV (Google Photos)</b> &rarr; Allow Audio &rarr; Tap <b>Start now</b>.</div>
-        <div class="step"><b>3.</b> TV remote: <b>Right/Left</b> = Rotate 90&deg; &bull; <b>OK</b> = Fit / Full Zoom.</div>
+        <div class="step"><b>3.</b> TV remote: <b>Up/Down</b> = Zoom +/- &bull; <b>OK</b> = Fullscreen / Fit / Stretch &bull; <b>Left/Right</b> = Rotate.</div>
       </div>
       <div class="actions">
         <button class="btn" id="backBtn" onclick="window.location.href='/'">Back to Phone Storage</button>
@@ -340,23 +338,42 @@ class LocalMediaServer(private val context: Context) {
   let audioRunning = false;
   let audioAbort = null;
   let audioCtx = null;
-  let zoomMode = false;
+  let fitMode = 'auto';
   let rotAngle = 0;
+  let manualZoom = 1.0;
+  let lastIsLandscape = null;
   let osdTimer = null;
 
   function showOsd(msg) {
     osd.textContent = msg;
     osd.classList.add('show');
     clearTimeout(osdTimer);
-    osdTimer = setTimeout(() => osd.classList.remove('show'), 2500);
+    osdTimer = setTimeout(() => osd.classList.remove('show'), 2200);
   }
 
   function applyTransform() {
-    castImg.classList.remove('rot90', 'rot180', 'rot270', 'zoom');
-    if (rotAngle === 90) castImg.classList.add('rot90');
-    else if (rotAngle === 180) castImg.classList.add('rot180');
-    else if (rotAngle === 270) castImg.classList.add('rot270');
-    if (zoomMode) castImg.classList.add('zoom');
+    castImg.classList.remove('cover', 'stretch');
+    const isLand = (lastIsLandscape === true) || rotAngle === 90 || rotAngle === 270;
+    if (fitMode === 'cover' || (fitMode === 'auto' && isLand)) {
+      castImg.classList.add('cover');
+    } else if (fitMode === 'stretch') {
+      castImg.classList.add('stretch');
+    }
+    if (rotAngle === 90 || rotAngle === 270) {
+      castImg.style.width = '100vh';
+      castImg.style.height = '100vw';
+    } else {
+      castImg.style.width = '100vw';
+      castImg.style.height = '100vh';
+    }
+    castImg.style.transform = 'rotate(' + rotAngle + 'deg) scale(' + manualZoom.toFixed(2) + ')';
+  }
+
+  function reloadMjpeg() {
+    castImg.src = '';
+    setTimeout(() => {
+      if (isLive) castImg.src = '/screen.mjpeg?t=' + Date.now();
+    }, 60);
   }
 
   async function startPcmAudio() {
@@ -417,14 +434,24 @@ class LocalMediaServer(private val context: Context) {
     }
   }
 
-  function startStream(hasAudio) {
+  function startStream(hasAudio, w, h) {
+    const isLandNow = (w > 0 && h > 0) ? (w > h) : lastIsLandscape;
+    const orientationFlipped = (lastIsLandscape !== null && isLandNow !== null && isLandNow !== lastIsLandscape);
+    if (isLandNow !== null) lastIsLandscape = isLandNow;
+
     if (!isLive) {
       isLive = true;
       waitWrap.classList.add('hidden');
       stage.classList.add('live');
+      applyTransform();
       castImg.src = '/screen.mjpeg?t=' + Date.now();
-      showOsd('Live Cast  •  Right: Rotate 90°  •  OK: Zoom');
+      showOsd('Live Cast  •  Up/Down: Zoom  •  OK: Fullscreen');
+    } else if (orientationFlipped) {
+      manualZoom = 1.0;
+      applyTransform();
+      reloadMjpeg();
     }
+
     if (hasAudio && !audioRunning) startPcmAudio();
     if (!hasAudio && audioRunning) stopPcmAudio();
   }
@@ -432,6 +459,8 @@ class LocalMediaServer(private val context: Context) {
   function stopStream() {
     if (!isLive) return;
     isLive = false;
+    lastIsLandscape = null;
+    manualZoom = 1.0;
     castImg.src = '';
     stopPcmAudio();
     stage.classList.remove('live');
@@ -456,10 +485,26 @@ class LocalMediaServer(private val context: Context) {
       rotAngle = (rotAngle + 270) % 360;
       applyTransform();
       showOsd('Rotate: ' + rotAngle + '°');
-    } else if (e.key === 'Enter' || e.key === 'ArrowUp') {
-      zoomMode = !zoomMode;
+    } else if (e.key === 'ArrowUp') {
+      manualZoom = Math.min(1.8, manualZoom + 0.1);
       applyTransform();
-      showOsd(zoomMode ? 'Screen: Full Zoom' : 'Screen: Fit');
+      showOsd('Zoom: ' + Math.round(manualZoom * 100) + '%');
+    } else if (e.key === 'ArrowDown') {
+      manualZoom = Math.max(0.8, manualZoom - 0.1);
+      applyTransform();
+      showOsd('Zoom: ' + Math.round(manualZoom * 100) + '%');
+    } else if (e.key === 'Enter') {
+      const modes = ['auto', 'cover', 'contain', 'stretch'];
+      const labels = {
+        auto: 'Screen: Auto Fullscreen',
+        cover: 'Screen: Full Zoom',
+        contain: 'Screen: Fit',
+        stretch: 'Screen: Stretch'
+      };
+      fitMode = modes[(modes.indexOf(fitMode) + 1) % modes.length];
+      manualZoom = 1.0;
+      applyTransform();
+      showOsd(labels[fitMode]);
     }
   });
 
@@ -467,14 +512,14 @@ class LocalMediaServer(private val context: Context) {
     try {
       const r = await fetch('/api/cast/status', { cache: 'no-store' });
       const d = await r.json();
-      if (d.active) startStream(!!d.hasAudio);
+      if (d.active) startStream(!!d.hasAudio, d.width || 0, d.height || 0);
       else stopStream();
     } catch (_) {}
   }
 
   document.getElementById('backBtn').focus();
   pollStatus();
-  setInterval(pollStatus, 1000);
+  setInterval(pollStatus, 600);
 </script>
 </body>
 </html>"""

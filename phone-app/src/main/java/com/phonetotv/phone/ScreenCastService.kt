@@ -171,7 +171,7 @@ class ScreenCastService : Service() {
 
     private fun computeCaptureSize(): Triple<Int, Int, Int> {
         val (rawW, rawH, dpi) = getRealDisplayDimensions()
-        val maxSide = 960.0
+        val maxSide = if (rawW > rawH) 1280.0 else 960.0
         val scale = minOf(1.0, maxSide / maxOf(rawW, rawH).toDouble())
         val capW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(320)
         val capH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(320)
@@ -217,17 +217,92 @@ class ScreenCastService : Service() {
                     rawBitmap
                 }
 
+                val outputBitmap = if (imgW > imgH) autoCropBlackBorders(finalBitmap) else finalBitmap
+                val outW = outputBitmap.width
+                val outH = outputBitmap.height
                 val baos = ByteArrayOutputStream(64 * 1024)
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                outputBitmap.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+                if (outputBitmap !== finalBitmap) outputBitmap.recycle()
                 finalBitmap.recycle()
 
-                ScreenCastHolder.updateFrame(baos.toByteArray(), imgW, imgH)
+                ScreenCastHolder.updateFrame(baos.toByteArray(), outW, outH)
             } catch (_: Exception) {
             } finally {
                 try { image.close() } catch (_: Exception) {}
             }
         }, handler)
         return reader
+    }
+
+
+    private fun isDarkPixel(px: Int): Boolean {
+        val r = (px ushr 16) and 0xFF
+        val g = (px ushr 8) and 0xFF
+        val b = px and 0xFF
+        return r < 18 && g < 18 && b < 18
+    }
+
+    // Automatically removes baked-in black borders around landscape videos so they fill 100% of the TV screen
+    private fun autoCropBlackBorders(bmp: Bitmap): Bitmap {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 120 || h < 120) return bmp
+
+        val ys = intArrayOf(h / 4, h / 2, (h * 3) / 4)
+        val xs = intArrayOf(w / 4, w / 2, (w * 3) / 4)
+        val step = 4
+
+        var left = 0
+        while (left < w / 3) {
+            var allDark = true
+            for (y in ys) {
+                if (!isDarkPixel(bmp.getPixel(left, y))) { allDark = false; break }
+            }
+            if (!allDark) break
+            left += step
+        }
+
+        var right = w - 1
+        while (right > (w * 2) / 3) {
+            var allDark = true
+            for (y in ys) {
+                if (!isDarkPixel(bmp.getPixel(right, y))) { allDark = false; break }
+            }
+            if (!allDark) break
+            right -= step
+        }
+
+        var top = 0
+        while (top < h / 3) {
+            var allDark = true
+            for (x in xs) {
+                if (!isDarkPixel(bmp.getPixel(x, top))) { allDark = false; break }
+            }
+            if (!allDark) break
+            top += step
+        }
+
+        var bottom = h - 1
+        while (bottom > (h * 2) / 3) {
+            var allDark = true
+            for (x in xs) {
+                if (!isDarkPixel(bmp.getPixel(x, bottom))) { allDark = false; break }
+            }
+            if (!allDark) break
+            bottom -= step
+        }
+
+        val cropW = (right - left + 1) and 1.inv()
+        val cropH = (bottom - top + 1) and 1.inv()
+        val hasRealBorder = left >= 10 || (w - 1 - right) >= 10 || top >= 10 || (h - 1 - bottom) >= 10
+        if (!hasRealBorder || cropW < (w * 45) / 100 || cropH < (h * 45) / 100) {
+            return bmp
+        }
+        return try {
+            Bitmap.createBitmap(bmp, left, top, cropW, cropH)
+        } catch (_: Exception) {
+            bmp
+        }
     }
 
     // Called ONCE per MediaProjection token (Android 14/15 forbids calling createVirtualDisplay twice!)
