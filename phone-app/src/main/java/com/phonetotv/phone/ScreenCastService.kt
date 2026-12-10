@@ -68,8 +68,8 @@ class ScreenCastService : Service() {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {}
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Display.DEFAULT_DISPLAY && ScreenCastHolder.isCasting && mediaProjection != null) {
-                captureHandler?.post { checkAndRebuildIfRotated() }
+            if (displayId == Display.DEFAULT_DISPLAY && ScreenCastHolder.isCasting && virtualDisplay != null) {
+                captureHandler?.post { resizeVirtualDisplayIfNeeded() }
             }
         }
     }
@@ -129,7 +129,7 @@ class ScreenCastService : Service() {
         projection.registerCallback(projectionCallback, captureHandler)
 
         ScreenCastHolder.isCasting = true
-        setupVirtualDisplay(force = true)
+        createInitialVirtualDisplay()
         startInternalAudioCapture(projection)
     }
 
@@ -178,55 +178,39 @@ class ScreenCastService : Service() {
         return Triple(capW, capH, dpi)
     }
 
-    private fun checkAndRebuildIfRotated() {
-        val rot = getCurrentDisplayRotation()
-        val (newW, newH, _) = computeCaptureSize()
-        if (rot != lastRotation || newW != currentCapW || newH != currentCapH) {
-            setupVirtualDisplay(force = true)
-        }
-    }
-
-    private fun setupVirtualDisplay(force: Boolean) {
-        val projection = mediaProjection ?: return
-        val handler = captureHandler ?: return
-
-        val (capW, capH, dpi) = computeCaptureSize()
-        if (!force && capW == currentCapW && capH == currentCapH) return
-        currentCapW = capW
-        currentCapH = capH
-
-        try { virtualDisplay?.release() } catch (_: Exception) {}
-        try { imageReader?.close() } catch (_: Exception) {}
-
+    private fun buildImageReader(capW: Int, capH: Int, handler: Handler): ImageReader {
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
-            val now = System.currentTimeMillis()
-            if (now - lastRotCheckMs > 350L) {
-                lastRotCheckMs = now
-                val currentRot = getCurrentDisplayRotation()
-                if (currentRot != lastRotation) {
-                    handler.post { setupVirtualDisplay(force = true) }
-                    return@setOnImageAvailableListener
-                }
-            }
-
             val image = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
             try {
+                val now = System.currentTimeMillis()
+                if (now - lastRotCheckMs > 350L) {
+                    lastRotCheckMs = now
+                    val currentRot = getCurrentDisplayRotation()
+                    if (currentRot != lastRotation) {
+                        handler.post { resizeVirtualDisplayIfNeeded() }
+                    }
+                }
+
                 if (now - lastEncodeMs < 60L) return@setOnImageAvailableListener
                 lastEncodeMs = now
+
+                val imgW = image.width
+                val imgH = image.height
+                if (imgW <= 0 || imgH <= 0) return@setOnImageAvailableListener
 
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 val pixelStride = plane.pixelStride
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * capW
-                val paddedWidth = capW + rowPadding / pixelStride
+                val rowPadding = rowStride - pixelStride * imgW
+                val paddedWidth = imgW + rowPadding / pixelStride
 
-                val rawBitmap = Bitmap.createBitmap(paddedWidth, capH, Bitmap.Config.ARGB_8888)
+                val rawBitmap = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888)
                 rawBitmap.copyPixelsFromBuffer(buffer)
 
-                val finalBitmap = if (paddedWidth != capW) {
-                    val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, capW, capH)
+                val finalBitmap = if (paddedWidth != imgW) {
+                    val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, imgW, imgH)
                     rawBitmap.recycle()
                     cropped
                 } else {
@@ -237,12 +221,25 @@ class ScreenCastService : Service() {
                 finalBitmap.compress(Bitmap.CompressFormat.JPEG, 72, baos)
                 finalBitmap.recycle()
 
-                ScreenCastHolder.updateFrame(baos.toByteArray(), capW, capH)
+                ScreenCastHolder.updateFrame(baos.toByteArray(), imgW, imgH)
             } catch (_: Exception) {
             } finally {
                 try { image.close() } catch (_: Exception) {}
             }
         }, handler)
+        return reader
+    }
+
+    // Called ONCE per MediaProjection token (Android 14/15 forbids calling createVirtualDisplay twice!)
+    private fun createInitialVirtualDisplay() {
+        val projection = mediaProjection ?: return
+        val handler = captureHandler ?: return
+
+        val (capW, capH, dpi) = computeCaptureSize()
+        currentCapW = capW
+        currentCapH = capH
+
+        val reader = buildImageReader(capW, capH, handler)
         imageReader = reader
 
         virtualDisplay = projection.createVirtualDisplay(
@@ -255,6 +252,27 @@ class ScreenCastService : Service() {
             null,
             handler
         )
+    }
+
+    // Safely resizes the EXISTING VirtualDisplay in-place on rotation (never recreates VirtualDisplay!)
+    private fun resizeVirtualDisplayIfNeeded() {
+        val vd = virtualDisplay ?: return
+        val handler = captureHandler ?: return
+
+        val (newW, newH, dpi) = computeCaptureSize()
+        if (newW == currentCapW && newH == currentCapH) return
+
+        try {
+            val oldReader = imageReader
+            val newReader = buildImageReader(newW, newH, handler)
+            currentCapW = newW
+            currentCapH = newH
+            imageReader = newReader
+            vd.setSurface(newReader.surface)
+            vd.resize(newW, newH, dpi)
+            try { oldReader?.close() } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -353,8 +371,8 @@ class ScreenCastService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (ScreenCastHolder.isCasting && mediaProjection != null) {
-            captureHandler?.post { checkAndRebuildIfRotated() }
+        if (ScreenCastHolder.isCasting && virtualDisplay != null) {
+            captureHandler?.post { resizeVirtualDisplayIfNeeded() }
         }
     }
 
