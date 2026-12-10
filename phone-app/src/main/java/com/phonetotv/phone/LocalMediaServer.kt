@@ -136,13 +136,7 @@ class LocalMediaServer(private val context: Context) {
         while (running && ScreenCastHolder.isCasting) {
             val currentSeq = ScreenCastHolder.frameSeq
             if (currentSeq == lastSentSeq) {
-                synchronized(ScreenCastHolder.frameLock) {
-                    try {
-                        ScreenCastHolder.frameLock.wait(400)
-                    } catch (_: InterruptedException) {
-                        return
-                    }
-                }
+                ScreenCastHolder.awaitNextFrame(lastSentSeq, 400L)
             }
             if (!running || !ScreenCastHolder.isCasting) break
             val jpg = ScreenCastHolder.latestJpeg ?: continue

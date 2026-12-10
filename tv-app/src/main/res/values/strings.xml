@@ -6,7 +6,7 @@
     <string name="ip_hint">e.g. 192.168.1.12</string>
     <string name="btn_connect">Connect Phone Storage</string>
     <string name="gphotos_title">Google Photos (Phone Cast)</string>
-    <string name="gphotos_subtitle">Mirror your phone's Google Photos live inside this TV app over the same Wi-Fi — zero TV login needed</string>
+    <string name="gphotos_subtitle">Mirror Google Photos from your phone live inside this TV app over the same Wi-Fi — zero TV login needed</string>
     <string name="btn_gphotos">Open Google Photos Cast</string>
     <string name="recent_label">Recent Phones</string>
 </resources>
