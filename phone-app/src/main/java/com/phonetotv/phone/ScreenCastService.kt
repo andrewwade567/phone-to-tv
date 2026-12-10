@@ -18,6 +18,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.ImageReader
@@ -49,7 +50,11 @@ class ScreenCastService : Service() {
     @Volatile
     private var audioRunning: Boolean = false
 
+    private var mutePhoneSpeaker: Boolean = true
+    private var savedMusicVolume: Int = -1
     private var lastEncodeMs: Long = 0L
+    private var lastRotCheckMs: Long = 0L
+    private var lastRotation: Int = -1
     private var currentCapW: Int = 0
     private var currentCapH: Int = 0
 
@@ -74,6 +79,8 @@ class ScreenCastService : Service() {
             stopCastAndSelf()
             return START_NOT_STICKY
         }
+
+        mutePhoneSpeaker = intent?.getBooleanExtra(EXTRA_MUTE_PHONE, true) ?: true
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
@@ -126,6 +133,11 @@ class ScreenCastService : Service() {
         startInternalAudioCapture(projection)
     }
 
+    private fun getCurrentDisplayRotation(): Int {
+        val dm = displayManager ?: (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+        return dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+    }
+
     private fun getRealDisplayDimensions(): Triple<Int, Int, Int> {
         val dm = displayManager ?: (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
         val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
@@ -153,6 +165,7 @@ class ScreenCastService : Service() {
         } else if (!isLandscape && w > h) {
             val tmp = w; w = h; h = tmp
         }
+        lastRotation = rotation
         return Triple(w.coerceAtLeast(360), h.coerceAtLeast(360), dpi)
     }
 
@@ -166,8 +179,9 @@ class ScreenCastService : Service() {
     }
 
     private fun checkAndRebuildIfRotated() {
+        val rot = getCurrentDisplayRotation()
         val (newW, newH, _) = computeCaptureSize()
-        if (newW != currentCapW || newH != currentCapH) {
+        if (rot != lastRotation || newW != currentCapW || newH != currentCapH) {
             setupVirtualDisplay(force = true)
         }
     }
@@ -186,9 +200,18 @@ class ScreenCastService : Service() {
 
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
+            val now = System.currentTimeMillis()
+            if (now - lastRotCheckMs > 350L) {
+                lastRotCheckMs = now
+                val currentRot = getCurrentDisplayRotation()
+                if (currentRot != lastRotation) {
+                    handler.post { setupVirtualDisplay(force = true) }
+                    return@setOnImageAvailableListener
+                }
+            }
+
             val image = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
             try {
-                val now = System.currentTimeMillis()
                 if (now - lastEncodeMs < 60L) return@setOnImageAvailableListener
                 lastEncodeMs = now
 
@@ -278,6 +301,10 @@ class ScreenCastService : Service() {
             ScreenCastHolder.isAudioActive = true
             recorder.startRecording()
 
+            if (mutePhoneSpeaker) {
+                mutePhoneMusicStream()
+            }
+
             audioThread = Thread {
                 val buf = ByteArray(3528)
                 while (audioRunning && ScreenCastHolder.isCasting) {
@@ -301,6 +328,29 @@ class ScreenCastService : Service() {
         }
     }
 
+    private fun mutePhoneMusicStream() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (cur > 0) {
+                savedMusicVolume = cur
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restorePhoneMusicStream() {
+        try {
+            if (savedMusicVolume > 0) {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+                savedMusicVolume = -1
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (ScreenCastHolder.isCasting && mediaProjection != null) {
@@ -317,6 +367,7 @@ class ScreenCastService : Service() {
 
     private fun releaseCaptureResources() {
         audioRunning = false
+        restorePhoneMusicStream()
         try { audioRecord?.stop() } catch (_: Exception) {}
         try { audioRecord?.release() } catch (_: Exception) {}
         audioRecord = null
@@ -337,6 +388,7 @@ class ScreenCastService : Service() {
         captureHandler = null
         currentCapW = 0
         currentCapH = 0
+        lastRotation = -1
     }
 
     override fun onDestroy() {
@@ -360,8 +412,8 @@ class ScreenCastService : Service() {
 
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Casting Screen & Audio to Mi TV")
-            .setContentText("Rotate phone for fullscreen landscape on TV")
+            .setContentTitle("Casting Screen & TV-Only Audio")
+            .setContentText("Rotate phone or press Right arrow on TV remote for fullscreen")
             .setSmallIcon(android.R.drawable.ic_menu_gallery)
             .setOngoing(true)
             .build()
@@ -374,5 +426,6 @@ class ScreenCastService : Service() {
         const val ACTION_STOP = "com.phonetotv.phone.STOP_CAST"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_MUTE_PHONE = "mute_phone"
     }
 }

@@ -32,14 +32,16 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private var videoUrls: List<String> = emptyList()
     private var lastTrackedIndex: Int = 0
+    private var pendingResumePosMs: Long = 0L
+    private var hasReadyPlayback: Boolean = false
 
     private val resumePrefs by lazy { getSharedPreferences("video_resume_prefs", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val hideToastRunnable = Runnable { osdToast.visibility = View.GONE }
     private val saveProgressRunnable = object : Runnable {
         override fun run() {
-            saveCurrentPosition()
-            handler.postDelayed(this, 3000L)
+            saveCurrentPosition(sync = false)
+            handler.postDelayed(this, 2500L)
         }
     }
 
@@ -84,21 +86,26 @@ class VideoPlayerActivity : AppCompatActivity() {
         return if (pos >= 3_000L) pos else 0L
     }
 
-    private fun savePositionFor(url: String, posMs: Long, durMs: Long) {
-        val key = resumeKeyFor(url)
-        val valueToSave = when {
-            durMs > 0L && posMs >= durMs - 5_000L -> 0L
-            posMs >= 3_000L -> posMs
-            else -> 0L
-        }
-        resumePrefs.edit().putLong(key, valueToSave).apply()
+    private fun clearSavedPosition(url: String) {
+        resumePrefs.edit().remove(resumeKeyFor(url)).commit()
     }
 
-    private fun saveCurrentPosition() {
+    private fun saveCurrentPosition(sync: Boolean) {
         val exo = player ?: return
+        if (!hasReadyPlayback) return
         val idx = exo.currentMediaItemIndex
-        if (idx in videoUrls.indices) {
-            savePositionFor(videoUrls[idx], exo.currentPosition, exo.duration)
+        if (idx !in videoUrls.indices) return
+        val pos = exo.currentPosition
+        val dur = exo.duration
+        val key = resumeKeyFor(videoUrls[idx])
+
+        // Only clear if actually near the end; NEVER overwrite a saved position with 0 during startup/buffering
+        if (dur > 10_000L && pos >= dur - 5_000L) {
+            val ed = resumePrefs.edit().remove(key)
+            if (sync) ed.commit() else ed.apply()
+        } else if (pos >= 3_000L) {
+            val ed = resumePrefs.edit().putLong(key, pos)
+            if (sync) ed.commit() else ed.apply()
         }
     }
 
@@ -125,10 +132,22 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_READY) {
+                    hasReadyPlayback = true
+                    if (pendingResumePosMs > 3_000L) {
+                        val target = pendingResumePosMs
+                        pendingResumePosMs = 0L
+                        val dur = exo.duration
+                        val safeTarget = if (dur > 0L) target.coerceAtMost((dur - 3_000L).coerceAtLeast(0L)) else target
+                        if (safeTarget > 3_000L && kotlin.math.abs(exo.currentPosition - safeTarget) > 2_000L) {
+                            exo.seekTo(safeTarget)
+                        }
+                        showOsd("Resumed at ${fmtMs(safeTarget)}")
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
                     val idx = exo.currentMediaItemIndex
                     if (idx in videoUrls.indices) {
-                        savePositionFor(videoUrls[idx], 0L, 0L)
+                        clearSavedPosition(videoUrls[idx])
                     }
                 }
             }
@@ -138,7 +157,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                 if (newIdx != lastTrackedIndex && newIdx in videoUrls.indices) {
                     lastTrackedIndex = newIdx
                     val saved = getSavedPosition(videoUrls[newIdx])
-                    if (saved > 3_000L && exo.currentPosition < 2_000L) {
+                    if (saved > 3_000L) {
+                        pendingResumePosMs = saved
                         exo.seekTo(saved)
                         showOsd("Resumed at ${fmtMs(saved)}")
                     }
@@ -150,11 +170,12 @@ class VideoPlayerActivity : AppCompatActivity() {
             val safeIdx = startIdx.coerceIn(0, items.lastIndex)
             lastTrackedIndex = safeIdx
             val savedPos = getSavedPosition(videoUrls[safeIdx])
+            pendingResumePosMs = savedPos
             exo.setMediaItems(items, safeIdx, savedPos)
             exo.prepare()
             exo.playWhenReady = true
             if (savedPos > 3_000L) {
-                showOsd("Resumed at ${fmtMs(savedPos)}")
+                showOsd("Resuming at ${fmtMs(savedPos)}...")
             }
         }
 
@@ -162,14 +183,14 @@ class VideoPlayerActivity : AppCompatActivity() {
         playerView.controllerShowTimeoutMs = 2500
         playerView.resizeMode = resizeModes[resizeIdx].first
         player = exo
-        handler.postDelayed(saveProgressRunnable, 3000L)
+        handler.postDelayed(saveProgressRunnable, 2500L)
     }
 
     private fun showOsd(msg: String) {
         osdToast.text = msg
         osdToast.visibility = View.VISIBLE
         handler.removeCallbacks(hideToastRunnable)
-        handler.postDelayed(hideToastRunnable, 1500)
+        handler.postDelayed(hideToastRunnable, 1600)
     }
 
     private fun fmtMs(ms: Long): String {
@@ -181,7 +202,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         else String.format(Locale.US, "%02d:%02d", m, s)
     }
 
-    // Intercept TV Remote keys directly BEFORE PlayerView so Right/Left ALWAYS Fast-Forward / Rewind!
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val exo = player
         if (event.action == KeyEvent.ACTION_DOWN && exo != null) {
@@ -190,7 +210,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = if (dur > 0) (exo.currentPosition + 10_000L).coerceAtMost(dur) else exo.currentPosition + 10_000L
                     exo.seekTo(target)
-                    saveCurrentPosition()
+                    saveCurrentPosition(sync = true)
                     showOsd("+10s  (${fmtMs(target)} / ${fmtMs(dur)})")
                     playerView.showController()
                     return true
@@ -199,7 +219,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
                     exo.seekTo(target)
-                    saveCurrentPosition()
+                    saveCurrentPosition(sync = true)
                     showOsd("-10s  (${fmtMs(target)} / ${fmtMs(dur)})")
                     playerView.showController()
                     return true
@@ -207,7 +227,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                     if (exo.isPlaying) {
                         exo.pause()
-                        saveCurrentPosition()
+                        saveCurrentPosition(sync = true)
                         showOsd("Paused")
                     } else {
                         exo.play()
@@ -230,7 +250,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_BACK -> {
-                    saveCurrentPosition()
+                    saveCurrentPosition(sync = true)
                     finish()
                     return true
                 }
@@ -240,18 +260,18 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        saveCurrentPosition()
+        saveCurrentPosition(sync = true)
         super.onPause()
     }
 
     override fun onStop() {
-        saveCurrentPosition()
+        saveCurrentPosition(sync = true)
         super.onStop()
         player?.pause()
     }
 
     override fun onDestroy() {
-        saveCurrentPosition()
+        saveCurrentPosition(sync = true)
         handler.removeCallbacks(saveProgressRunnable)
         handler.removeCallbacks(hideToastRunnable)
         player?.release()

@@ -89,6 +89,7 @@ class LocalMediaServer(private val context: Context) {
                     path == "/screen.mjpeg" -> serveScreenMjpeg(out)
                     path == "/screen.jpg" -> serveScreenJpg(out)
                     path == "/screen.wav" -> serveScreenWav(out)
+                    path == "/screen.pcm" -> serveScreenPcm(out)
                     path == "/api/shortcuts" -> serveJson(out, buildShortcutsJson())
                     path == "/api/list" -> serveList(out, parseQueryParam(query, "path"))
                     path.startsWith("/thumb/") -> serveThumb(out, path.removePrefix("/thumb/"))
@@ -184,6 +185,31 @@ class LocalMediaServer(private val context: Context) {
         }
     }
 
+    private fun serveScreenPcm(out: OutputStream) {
+        if (!ScreenCastHolder.isCasting || !ScreenCastHolder.isAudioActive) {
+            sendText(out, 204, "No Audio")
+            return
+        }
+        val header = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/octet-stream\r\n" +
+            "Cache-Control: no-store, no-cache\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.flush()
+
+        val q = ScreenCastHolder.subscribeAudio()
+        try {
+            while (running && ScreenCastHolder.isCasting && ScreenCastHolder.isAudioActive) {
+                val chunk = q.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                out.write(chunk)
+                out.flush()
+            }
+        } catch (_: Exception) {
+        } finally {
+            ScreenCastHolder.unsubscribeAudio(q)
+        }
+    }
+
     private fun serveScreenMjpeg(out: OutputStream) {
         val boundary = "phonetotvframe"
         val header = "HTTP/1.1 200 OK\r\n" +
@@ -231,68 +257,73 @@ class LocalMediaServer(private val context: Context) {
   }
   #stage {
     position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #000;
+    overflow: hidden;
   }
   #stage.live { display: flex; }
   #castImg {
     width: 100vw; height: 100vh; object-fit: contain; background: #000; display: block;
+    transition: transform 0.2s ease;
   }
   #castImg.zoom { object-fit: cover; }
+  #castImg.rot90 { width: 100vh; height: 100vw; transform: rotate(90deg); }
+  #castImg.rot180 { transform: rotate(180deg); }
+  #castImg.rot270 { width: 100vh; height: 100vw; transform: rotate(270deg); }
   #osd {
     position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
-    background: rgba(10, 15, 28, 0.88); border: 2px solid #facc15; color: #facc15;
+    background: rgba(10, 15, 28, 0.9); border: 2px solid #facc15; color: #facc15;
     padding: 10px 22px; border-radius: 12px; font-size: 1rem; font-weight: 700;
     opacity: 0; transition: opacity 0.25s ease; pointer-events: none; z-index: 20;
+    white-space: nowrap;
   }
   #osd.show { opacity: 1; }
   #waitWrap {
     position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: linear-gradient(135deg, #070b14 0%, #0f172a 60%, #09182d 100%);
-    padding: 32px;
+    padding: 28px;
   }
   #waitWrap.hidden { display: none; }
   .card {
     max-width: 680px; width: 100%; background: rgba(19, 28, 46, 0.94);
-    border: 2px solid #25344f; border-radius: 22px; padding: 36px; text-align: left;
+    border: 2px solid #25344f; border-radius: 22px; padding: 32px; text-align: left;
   }
   .pill {
     display: inline-block; background: rgba(52, 211, 153, 0.16); color: #34d399;
     padding: 5px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 800; letter-spacing: 0.04em;
   }
-  h1 { font-size: 1.9rem; margin-top: 14px; font-weight: 800; }
-  p { color: #94a3b8; margin-top: 10px; font-size: 1.05rem; line-height: 1.5; }
-  .steps { margin-top: 22px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { font-size: 1.85rem; margin-top: 12px; font-weight: 800; }
+  p { color: #94a3b8; margin-top: 8px; font-size: 1rem; line-height: 1.45; }
+  .steps { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
   .step {
-    background: #0d1526; border: 1px solid #25344f; border-radius: 14px; padding: 14px 18px;
-    font-size: 1.05rem; color: #e2e8f0;
+    background: #0d1526; border: 1px solid #25344f; border-radius: 14px; padding: 12px 16px;
+    font-size: 1rem; color: #e2e8f0;
   }
   .step b { color: #34d399; }
-  .actions { margin-top: 26px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .actions { margin-top: 22px; display: flex; gap: 14px; flex-wrap: wrap; }
   .btn {
     background: #131c2e; color: #f8fafc; border: 3px solid #25344f; border-radius: 12px;
-    padding: 12px 22px; font-size: 1rem; font-weight: 700; cursor: pointer;
+    padding: 11px 22px; font-size: 1rem; font-weight: 700; cursor: pointer;
   }
   .btn:focus, .btn:hover {
     outline: none; background: #facc15; color: #070b14; border-color: #ffffff;
     transform: scale(1.05);
   }
-  .credit { margin-top: 18px; color: #94a3b8; font-size: 0.88rem; font-weight: 700; }
+  .credit { margin-top: 16px; color: #cbd5e1; font-size: 0.95rem; font-weight: 700; }
 </style>
 </head>
 <body>
   <div id="stage">
     <img id="castImg" alt="Live Phone Screen">
-    <audio id="castAudio" autoplay playsinline></audio>
     <div id="osd"></div>
   </div>
   <div id="waitWrap">
     <div class="card">
-      <span class="pill">SAME WI-FI &bull; VIDEO + AUDIO &bull; ZERO TV LOGIN</span>
+      <span class="pill">SAME WI-FI &bull; TV-ONLY AUDIO &bull; AUTO-ROTATE</span>
       <h1>Google Photos &mdash; Live Phone Cast</h1>
-      <p>Rotate your phone to landscape for full-screen video with TV audio.</p>
+      <p>Rotate your phone to landscape (or press Right arrow on TV remote) for fullscreen video.</p>
       <div class="steps">
         <div class="step"><b>1.</b> On your phone, open <b>Phone Media Server</b>.</div>
         <div class="step"><b>2.</b> Tap <b>Cast Screen to TV (Google Photos)</b> &rarr; Allow Audio &rarr; Tap <b>Start now</b>.</div>
-        <div class="step"><b>3.</b> Google Photos opens automatically and streams live here!</div>
+        <div class="step"><b>3.</b> TV remote: <b>Right/Left</b> = Rotate 90&deg; &bull; <b>OK</b> = Fit / Full Zoom.</div>
       </div>
       <div class="actions">
         <button class="btn" id="backBtn" onclick="window.location.href='/'">Back to Phone Storage</button>
@@ -304,33 +335,86 @@ class LocalMediaServer(private val context: Context) {
   const stage = document.getElementById('stage');
   const waitWrap = document.getElementById('waitWrap');
   const castImg = document.getElementById('castImg');
-  const castAudio = document.getElementById('castAudio');
   const osd = document.getElementById('osd');
   let isLive = false;
-  let audioStarted = false;
+  let audioRunning = false;
+  let audioAbort = null;
+  let audioCtx = null;
   let zoomMode = false;
+  let rotAngle = 0;
   let osdTimer = null;
 
   function showOsd(msg) {
     osd.textContent = msg;
     osd.classList.add('show');
     clearTimeout(osdTimer);
-    osdTimer = setTimeout(() => osd.classList.remove('show'), 2200);
+    osdTimer = setTimeout(() => osd.classList.remove('show'), 2500);
   }
 
-  function startAudio() {
-    if (audioStarted) return;
-    audioStarted = true;
-    castAudio.src = '/screen.wav?t=' + Date.now();
-    castAudio.play().catch(() => {});
+  function applyTransform() {
+    castImg.classList.remove('rot90', 'rot180', 'rot270', 'zoom');
+    if (rotAngle === 90) castImg.classList.add('rot90');
+    else if (rotAngle === 180) castImg.classList.add('rot180');
+    else if (rotAngle === 270) castImg.classList.add('rot270');
+    if (zoomMode) castImg.classList.add('zoom');
   }
 
-  function stopAudio() {
-    if (!audioStarted) return;
-    audioStarted = false;
-    castAudio.pause();
-    castAudio.removeAttribute('src');
-    castAudio.load();
+  async function startPcmAudio() {
+    if (audioRunning) return;
+    audioRunning = true;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!audioCtx) audioCtx = new AC({ sampleRate: 44100 });
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      audioAbort = new AbortController();
+      const resp = await fetch('/screen.pcm?t=' + Date.now(), { signal: audioAbort.signal, cache: 'no-store' });
+      if (!resp.ok || !resp.body) { audioRunning = false; return; }
+      const reader = resp.body.getReader();
+      let nextTime = audioCtx.currentTime + 0.06;
+      let leftover = null;
+
+      while (audioRunning) {
+        const res = await reader.read();
+        if (res.done) break;
+        let bytes = res.value;
+        if (leftover) {
+          const merged = new Uint8Array(leftover.length + bytes.length);
+          merged.set(leftover, 0);
+          merged.set(bytes, leftover.length);
+          bytes = merged;
+          leftover = null;
+        }
+        const usableLen = bytes.length & ~1;
+        if (bytes.length > usableLen) leftover = bytes.slice(usableLen);
+        const samples = usableLen / 2;
+        if (samples <= 0) continue;
+
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
+        const audioBuf = audioCtx.createBuffer(1, samples, 44100);
+        const ch = audioBuf.getChannelData(0);
+        for (let i = 0; i < samples; i++) {
+          ch[i] = dv.getInt16(i * 2, true) / 32768.0;
+        }
+        const src = audioCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+        if (nextTime < now + 0.02 || nextTime > now + 0.35) nextTime = now + 0.06;
+        src.start(nextTime);
+        nextTime += audioBuf.duration;
+      }
+    } catch (_) {
+    } finally {
+      audioRunning = false;
+    }
+  }
+
+  function stopPcmAudio() {
+    audioRunning = false;
+    if (audioAbort) {
+      try { audioAbort.abort(); } catch (_) {}
+      audioAbort = null;
+    }
   }
 
   function startStream(hasAudio) {
@@ -339,17 +423,17 @@ class LocalMediaServer(private val context: Context) {
       waitWrap.classList.add('hidden');
       stage.classList.add('live');
       castImg.src = '/screen.mjpeg?t=' + Date.now();
-      showOsd('Live Cast Connected  •  OK: Fit/Zoom');
+      showOsd('Live Cast  •  Right: Rotate 90°  •  OK: Zoom');
     }
-    if (hasAudio && !audioStarted) startAudio();
-    if (!hasAudio && audioStarted) stopAudio();
+    if (hasAudio && !audioRunning) startPcmAudio();
+    if (!hasAudio && audioRunning) stopPcmAudio();
   }
 
   function stopStream() {
     if (!isLive) return;
     isLive = false;
     castImg.src = '';
-    stopAudio();
+    stopPcmAudio();
     stage.classList.remove('live');
     waitWrap.classList.remove('hidden');
     document.getElementById('backBtn').focus();
@@ -363,9 +447,18 @@ class LocalMediaServer(private val context: Context) {
 
   document.addEventListener('keydown', (e) => {
     if (!isLive) return;
-    if (e.key === 'Enter' || e.key === 'ArrowUp') {
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    if (e.key === 'ArrowRight') {
+      rotAngle = (rotAngle + 90) % 360;
+      applyTransform();
+      showOsd('Rotate: ' + rotAngle + '°');
+    } else if (e.key === 'ArrowLeft') {
+      rotAngle = (rotAngle + 270) % 360;
+      applyTransform();
+      showOsd('Rotate: ' + rotAngle + '°');
+    } else if (e.key === 'Enter' || e.key === 'ArrowUp') {
       zoomMode = !zoomMode;
-      castImg.classList.toggle('zoom', zoomMode);
+      applyTransform();
       showOsd(zoomMode ? 'Screen: Full Zoom' : 'Screen: Fit');
     }
   });

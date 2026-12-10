@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.widget.CheckBox
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullUrlHint: TextView
     private lateinit var toggleServerBtn: AppCompatButton
     private lateinit var castScreenBtn: AppCompatButton
+    private lateinit var mutePhoneCheck: CheckBox
     private lateinit var permissionBtn: AppCompatButton
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -47,6 +49,7 @@ class MainActivity : AppCompatActivity() {
             val castIntent = Intent(this, ScreenCastService::class.java).apply {
                 putExtra(ScreenCastService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenCastService.EXTRA_RESULT_DATA, result.data)
+                putExtra(ScreenCastService.EXTRA_MUTE_PHONE, mutePhoneCheck.isChecked)
             }
             ContextCompat.startForegroundService(this, castIntent)
             ScreenCastHolder.isCasting = true
@@ -71,6 +74,7 @@ class MainActivity : AppCompatActivity() {
         fullUrlHint = findViewById(R.id.fullUrlHint)
         toggleServerBtn = findViewById(R.id.toggleServerBtn)
         castScreenBtn = findViewById(R.id.castScreenBtn)
+        mutePhoneCheck = findViewById(R.id.mutePhoneCheck)
         permissionBtn = findViewById(R.id.permissionBtn)
 
         toggleServerBtn.setOnClickListener {
