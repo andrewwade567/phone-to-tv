@@ -188,7 +188,7 @@ class ScreenCastService : Service() {
     private fun computeCaptureSize(): Triple<Int, Int, Int> {
         val (rawW, rawH, dpi) = getRealDisplayDimensions()
         // Balanced crisp HD resolution for fast 25-30 FPS encoding + smooth TV decoding
-        val maxSide = if (hdQuality) (if (rawW > rawH) 1600.0 else 1200.0) else (if (rawW > rawH) 1080.0 else 840.0)
+        val maxSide = if (hdQuality) 1640.0 else (if (rawW > rawH) 1080.0 else 840.0)
         val scale = minOf(1.0, maxSide / maxOf(rawW, rawH).toDouble())
         val capW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(320)
         val capH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(320)

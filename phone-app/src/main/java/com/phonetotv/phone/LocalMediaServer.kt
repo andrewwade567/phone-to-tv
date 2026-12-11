@@ -310,14 +310,15 @@ class LocalMediaServer(private val context: Context) {
   }
   #stage.live { display: flex; }
   #castImg {
-    width: 100vw; height: 100vh; object-fit: contain; background: #000; display: block;
+    width: 100vw; height: 100vh; object-fit: contain; object-position: center center;
+    background: #000; display: block;
     transition: transform 0.18s ease;
   }
   #castImg.cover { object-fit: cover; }
   #castImg.stretch { object-fit: fill; }
   #osd {
     position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
-    background: rgba(10, 15, 28, 0.9); border: 2px solid #facc15; color: #facc15;
+    background: rgba(10, 15, 28, 0.92); border: 2px solid #facc15; color: #facc15;
     padding: 10px 22px; border-radius: 12px; font-size: 1rem; font-weight: 700;
     opacity: 0; transition: opacity 0.25s ease; pointer-events: none; z-index: 20;
     white-space: nowrap;
@@ -364,13 +365,13 @@ class LocalMediaServer(private val context: Context) {
   </div>
   <div id="waitWrap">
     <div class="card">
-      <span class="pill">SAME WI-FI &bull; AUTO-CROP FULLSCREEN &bull; TV AUDIO</span>
+      <span class="pill">SAME WI-FI &bull; 1-CLICK REMOTE FULLSCREEN &bull; TV AUDIO</span>
       <h1>Google Photos &mdash; Live Phone Cast</h1>
-      <p>Automatically crops black borders in landscape so videos fill 100% of your TV screen.</p>
+      <p>Press <b>OK</b> on your TV remote anytime to expand a horizontal video to 100% Full Screen (even without rotating your phone).</p>
       <div class="steps">
-        <div class="step"><b>1.</b> On your phone, open <b>Phone Media Server</b>.</div>
-        <div class="step"><b>2.</b> Tap <b>Cast Screen to TV (Google Photos)</b> &rarr; Allow Audio &rarr; Tap <b>Start now</b>.</div>
-        <div class="step"><b>3.</b> TV remote: <b>Up/Down</b> = Zoom +/- &bull; <b>OK</b> = Fullscreen / Fit / Stretch &bull; <b>Left/Right</b> = Rotate.</div>
+        <div class="step"><b>1.</b> On your phone, tap <b>Cast Screen to TV (Google Photos)</b> &rarr; <b>Start now</b>.</div>
+        <div class="step"><b>2.</b> Press <b>OK</b> on TV remote = <b>Full Horizontal Screen</b> / Normal Screen.</div>
+        <div class="step"><b>3.</b> <b>Up / Down</b> = Zoom +/- &bull; <b>Left / Right</b> = Rotate 90&deg;.</div>
       </div>
       <div class="actions">
         <button class="btn" id="backBtn" onclick="window.location.href='/'">Back to Phone Storage</button>
@@ -387,7 +388,7 @@ class LocalMediaServer(private val context: Context) {
   let audioRunning = false;
   let audioAbort = null;
   let audioCtx = null;
-  let fitMode = 'auto';
+  let horizontalFull = false; // 1-click OK toggle for portrait -> full horizontal TV screen!
   let rotAngle = 0;
   let manualZoom = 1.0;
   let lastIsLandscape = null;
@@ -403,10 +404,8 @@ class LocalMediaServer(private val context: Context) {
   function applyTransform() {
     castImg.classList.remove('cover', 'stretch');
     const isLand = (lastIsLandscape === true) || rotAngle === 90 || rotAngle === 270;
-    if (fitMode === 'cover' || (fitMode === 'auto' && isLand)) {
+    if (horizontalFull || isLand) {
       castImg.classList.add('cover');
-    } else if (fitMode === 'stretch') {
-      castImg.classList.add('stretch');
     }
     if (rotAngle === 90 || rotAngle === 270) {
       castImg.style.width = '100vh';
@@ -494,9 +493,10 @@ class LocalMediaServer(private val context: Context) {
       stage.classList.add('live');
       applyTransform();
       castImg.src = '/screen.mjpeg?t=' + Date.now();
-      showOsd('Live Cast  •  Up/Down: Zoom  •  OK: Fullscreen');
+      showOsd('Press OK = Full Horizontal Screen  •  Up/Down = Zoom');
     } else if (orientationFlipped) {
       manualZoom = 1.0;
+      horizontalFull = false;
       applyTransform();
       reloadMjpeg();
     }
@@ -509,7 +509,9 @@ class LocalMediaServer(private val context: Context) {
     if (!isLive) return;
     isLive = false;
     lastIsLandscape = null;
+    horizontalFull = false;
     manualZoom = 1.0;
+    rotAngle = 0;
     castImg.src = '';
     stopPcmAudio();
     stage.classList.remove('live');
@@ -526,34 +528,32 @@ class LocalMediaServer(private val context: Context) {
   document.addEventListener('keydown', (e) => {
     if (!isLive) return;
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    if (e.key === 'ArrowRight') {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      horizontalFull = !horizontalFull;
+      manualZoom = 1.0;
+      applyTransform();
+      showOsd(horizontalFull ? 'Full Horizontal Screen (OK to exit)' : 'Normal Screen');
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
       rotAngle = (rotAngle + 90) % 360;
       applyTransform();
       showOsd('Rotate: ' + rotAngle + '°');
     } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
       rotAngle = (rotAngle + 270) % 360;
       applyTransform();
       showOsd('Rotate: ' + rotAngle + '°');
     } else if (e.key === 'ArrowUp') {
-      manualZoom = Math.min(1.8, manualZoom + 0.1);
+      e.preventDefault();
+      manualZoom = Math.min(2.2, manualZoom + 0.1);
       applyTransform();
       showOsd('Zoom: ' + Math.round(manualZoom * 100) + '%');
     } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
       manualZoom = Math.max(0.8, manualZoom - 0.1);
       applyTransform();
       showOsd('Zoom: ' + Math.round(manualZoom * 100) + '%');
-    } else if (e.key === 'Enter') {
-      const modes = ['auto', 'cover', 'contain', 'stretch'];
-      const labels = {
-        auto: 'Screen: Auto Fullscreen',
-        cover: 'Screen: Full Zoom',
-        contain: 'Screen: Fit',
-        stretch: 'Screen: Stretch'
-      };
-      fitMode = modes[(modes.indexOf(fitMode) + 1) % modes.length];
-      manualZoom = 1.0;
-      applyTransform();
-      showOsd(labels[fitMode]);
     }
   });
 
