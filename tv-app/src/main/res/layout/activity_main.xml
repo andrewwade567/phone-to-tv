@@ -19,10 +19,20 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
             android:text="MI TV MEDIA HUB"
             android:textColor="@color/accent"
             android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/autoStatusText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="12dp"
+            android:text="Auto-Connect: Searching for your phone on Wi-Fi..."
+            android:textColor="@color/gphotos_green"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <LinearLayout

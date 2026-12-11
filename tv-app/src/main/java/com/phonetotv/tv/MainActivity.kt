@@ -3,7 +3,6 @@ package com.phonetotv.tv
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -17,18 +16,23 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var connectContainer: LinearLayout
+    private lateinit var autoStatusText: TextView
     private lateinit var ipInput: EditText
     private lateinit var connectBtn: AppCompatButton
     private lateinit var googlePhotosBtn: AppCompatButton
@@ -39,6 +43,15 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("phone_to_tv_prefs", Context.MODE_PRIVATE) }
 
+    @Volatile
+    private var discoveryActive: Boolean = false
+
+    @Volatile
+    private var allowAutoConnect: Boolean = true
+
+    private var udpThread: Thread? = null
+    private var udpSocket: DatagramSocket? = null
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         enableImmersiveFullscreen()
 
         connectContainer = findViewById(R.id.connectContainer)
+        autoStatusText = findViewById(R.id.autoStatusText)
         ipInput = findViewById(R.id.ipInput)
         connectBtn = findViewById(R.id.connectBtn)
         googlePhotosBtn = findViewById(R.id.googlePhotosBtn)
@@ -65,6 +79,107 @@ class MainActivity : AppCompatActivity() {
         connectBtn.setOnClickListener { connectToEnteredIp() }
         googlePhotosBtn.setOnClickListener { openPhoneScreenCast() }
         ipInput.requestFocus()
+
+        startAutoDiscoveryAndConnect()
+    }
+
+    private fun startAutoDiscoveryAndConnect() {
+        discoveryActive = true
+        autoStatusText.text = "Auto-Connect: Searching for your phone on Wi-Fi..."
+        autoStatusText.visibility = View.VISIBLE
+
+        // 1. Instant ping to last known phone IP (< 700ms)
+        val lastIp = (prefs.getString("last_ip", "") ?: "").trim()
+        if (lastIp.isNotEmpty() && allowAutoConnect) {
+            Thread {
+                val baseUrl = if (lastIp.contains(":")) "http://$lastIp" else "http://$lastIp:8080"
+                val pingRes = pingPhoneServer(baseUrl)
+                if (pingRes != null && allowAutoConnect && webView.visibility != View.VISIBLE) {
+                    val isCasting = pingRes.optBoolean("casting", false)
+                    runOnUiThread {
+                        if (allowAutoConnect && webView.visibility != View.VISIBLE) {
+                            autoConnectFoundPhone(lastIp, 8080, isCasting)
+                        }
+                    }
+                }
+            }.start()
+        }
+
+        // 2. Live UDP Auto-Discovery listener (finds phone even if IP changed, or if user starts server later!)
+        udpThread = Thread {
+            try {
+                val sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    soTimeout = 1500
+                    bind(InetSocketAddress(DISCOVERY_PORT))
+                }
+                udpSocket = sock
+                val buf = ByteArray(256)
+                while (discoveryActive) {
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        sock.receive(packet)
+                        val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
+                        if (msg.startsWith("PHONETOTV:")) {
+                            val parts = msg.split(":")
+                            if (parts.size >= 3) {
+                                val foundIp = parts[1].trim()
+                                val foundPort = parts[2].trim().toIntOrNull() ?: 8080
+                                val isCasting = parts.getOrNull(3) == "1"
+                                if (foundIp.isNotEmpty()) {
+                                    runOnUiThread {
+                                        if (ipInput.text.toString().trim() != foundIp) {
+                                            ipInput.setText(foundIp)
+                                        }
+                                        saveRecentIp(foundIp)
+                                        if (allowAutoConnect && webView.visibility != View.VISIBLE) {
+                                            autoConnectFoundPhone(foundIp, foundPort, isCasting)
+                                        } else if (webView.visibility != View.VISIBLE) {
+                                            autoStatusText.text = "Phone Ready on Wi-Fi ($foundIp) — Click Connect or Cast"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { udpSocket?.close() } catch (_: Exception) {}
+                udpSocket = null
+            }
+        }.apply {
+            name = "TvAutoDiscovery"
+            start()
+        }
+    }
+
+    private fun pingPhoneServer(baseUrl: String): JSONObject? {
+        return try {
+            val conn = (URL("$baseUrl/api/ping").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 700
+                readTimeout = 700
+                requestMethod = "GET"
+            }
+            if (conn.responseCode == 200) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                if (json.optString("app") == "phone-to-tv") json else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun autoConnectFoundPhone(ip: String, port: Int, isCasting: Boolean) {
+        allowAutoConnect = false
+        ipInput.setText(ip)
+        saveRecentIp(ip)
+        val baseUrl = if (ip.contains(":")) "http://$ip" else "http://$ip:$port"
+        val targetUrl = if (isCasting) "$baseUrl/cast" else "$baseUrl/?autoResume=1"
+        autoStatusText.text = "Connected to $ip!"
+        openPhoneStorage(targetUrl)
     }
 
     private fun attachFocusZoom(view: View) {
@@ -97,6 +212,24 @@ class MainActivity : AppCompatActivity() {
                 startActivity(intent)
             }
         }
+
+        @JavascriptInterface
+        fun saveLastMedia(folder: String, mediaType: String, mediaPath: String) {
+            prefs.edit()
+                .putString("last_media_folder", folder)
+                .putString("last_media_type", mediaType)
+                .putString("last_media_path", mediaPath)
+                .commit()
+        }
+
+        @JavascriptInterface
+        fun getLastMediaJson(): String {
+            return JSONObject()
+                .put("folder", prefs.getString("last_media_folder", "") ?: "")
+                .put("type", prefs.getString("last_media_type", "") ?: "")
+                .put("path", prefs.getString("last_media_path", "") ?: "")
+                .toString()
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -119,7 +252,7 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    showConnectScreen("Could not reach phone server. Check Wi-Fi and IP address.")
+                    showConnectScreen("Could not reach phone server. Make sure Phone Media Server is running on same Wi-Fi.")
                 }
             }
         }
@@ -131,9 +264,10 @@ class MainActivity : AppCompatActivity() {
             .removePrefix("https://")
             .substringBefore("/")
         if (raw.isEmpty()) {
-            showError("Enter your phone's IP address (e.g. 192.168.1.12)")
+            showError("Start Phone Media Server on your phone (auto-connects) or enter IP.")
             return
         }
+        allowAutoConnect = false
         val url = if (raw.contains(":")) "http://$raw" else "http://$raw:8080"
         saveRecentIp(raw)
         openPhoneStorage(url)
@@ -154,23 +288,25 @@ class MainActivity : AppCompatActivity() {
             .removePrefix("https://")
             .substringBefore("/")
         if (raw.isEmpty()) {
-            showError("Enter your phone's IP address first (e.g. 192.168.1.12)")
+            showError("Start Phone Media Server on your phone first (same Wi-Fi).")
             ipInput.requestFocus()
             return
         }
+        allowAutoConnect = false
         val baseUrl = if (raw.contains(":")) "http://$raw" else "http://$raw:8080"
         saveRecentIp(raw)
         openPhoneStorage("$baseUrl/cast")
     }
 
     private fun showConnectScreen(errorMessage: String? = null) {
+        allowAutoConnect = false
         webView.loadUrl("about:blank")
         webView.visibility = View.GONE
         connectContainer.visibility = View.VISIBLE
         renderRecentIps()
         if (!errorMessage.isNullOrEmpty()) showError(errorMessage)
         else errorText.visibility = View.GONE
-        ipInput.requestFocus()
+        connectBtn.requestFocus()
     }
 
     private fun showError(msg: String) {
@@ -208,6 +344,7 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = 12 }
                 setOnClickListener {
+                    allowAutoConnect = false
                     val url = if (ip.contains(":")) "http://$ip" else "http://$ip:8080"
                     openPhoneStorage(url)
                 }
@@ -223,5 +360,16 @@ class MainActivity : AppCompatActivity() {
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        discoveryActive = false
+        try { udpSocket?.close() } catch (_: Exception) {}
+        try { udpThread?.interrupt() } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
+    companion object {
+        const val DISCOVERY_PORT = 45678
     }
 }

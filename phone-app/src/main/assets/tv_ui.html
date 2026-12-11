@@ -223,6 +223,34 @@ document.addEventListener("click", e => {
   else if (action === "video") openVlc(Number(el.dataset.idx));
 });
 
+function saveLastMedia(folder, type, path) {
+  try {
+    if (window.AndroidTV && typeof window.AndroidTV.saveLastMedia === "function") {
+      window.AndroidTV.saveLastMedia(folder || "", type || "", path || "");
+    }
+  } catch (e) {}
+  try {
+    localStorage.setItem("ptv_last_media", JSON.stringify({ folder: folder || "", type: type || "", path: path || "" }));
+  } catch (e) {}
+}
+
+function getLastMedia() {
+  try {
+    if (window.AndroidTV && typeof window.AndroidTV.getLastMediaJson === "function") {
+      const raw = window.AndroidTV.getLastMediaJson();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.path) return parsed;
+      }
+    }
+  } catch (e) {}
+  try {
+    const raw = localStorage.getItem("ptv_last_media");
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return null;
+}
+
 async function init() {
   try {
     const res = await fetch("/api/shortcuts");
@@ -231,6 +259,27 @@ async function init() {
       `<button class="btn" data-action="folder" data-path="${esc(f.path)}">${esc(f.label)}</button>`
     ).join("");
   } catch (e) {}
+
+  const params = new URLSearchParams(window.location.search);
+  const wantAutoResume = params.get("autoResume") === "1";
+  const last = wantAutoResume ? getLastMedia() : null;
+  if (last && last.path && (last.type === "video" || last.type === "image")) {
+    await openFolder(last.folder || "");
+    if (last.type === "video") {
+      const vIdx = videoList.findIndex(v => v.path === last.path);
+      if (vIdx >= 0) {
+        openVlc(vIdx);
+        return;
+      }
+    } else if (last.type === "image") {
+      const pIdx = photoList.findIndex(p => p.path === last.path);
+      if (pIdx >= 0) {
+        openPhoto(pIdx);
+        return;
+      }
+    }
+    return;
+  }
   openFolder("");
 }
 
@@ -322,6 +371,7 @@ function openPhoto(idx) {
   if (idx < 0 || idx >= photoList.length) return;
   photoIdx = idx; photoZoom = 1; photoRot = 0;
   const item = photoList[idx];
+  saveLastMedia(currentPath, "image", item.path);
   document.getElementById("photoImg").src = mediaUrl(item.path);
   applyPhotoTransform();
   document.getElementById("photoTitle").textContent = item.name;
@@ -364,6 +414,7 @@ function closePhotoViewer() {
 
 function openVlc(idx) {
   if (idx < 0 || idx >= videoList.length) return;
+  saveLastMedia(currentPath, "video", videoList[idx].path);
   if (window.AndroidTV && typeof window.AndroidTV.playVideoList === "function") {
     const origin = window.location.origin;
     const urls = videoList.map(v => origin + mediaUrl(v.path));

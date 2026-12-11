@@ -36,6 +36,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var hasReadyPlayback: Boolean = false
 
     private val resumePrefs by lazy { getSharedPreferences("video_resume_prefs", Context.MODE_PRIVATE) }
+    private val appPrefs by lazy { getSharedPreferences("phone_to_tv_prefs", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val hideToastRunnable = Runnable { osdToast.visibility = View.GONE }
     private val saveProgressRunnable = object : Runnable {
@@ -79,6 +80,22 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun resumeKeyFor(url: String): String {
         val path = try { Uri.parse(url).path } catch (_: Exception) { null }
         return "pos_" + (if (!path.isNullOrEmpty()) path else url)
+    }
+
+    private fun updateLastPlayedVideo(url: String) {
+        try {
+            val rawPath = Uri.parse(url).path ?: return
+            if (rawPath.startsWith("/media/")) {
+                val rel = rawPath.removePrefix("/media/")
+                val folder = if (rel.contains("/")) rel.substringBeforeLast("/") else ""
+                appPrefs.edit()
+                    .putString("last_media_folder", folder)
+                    .putString("last_media_type", "video")
+                    .putString("last_media_path", rel)
+                    .apply()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun getSavedPosition(url: String): Long {
@@ -156,6 +173,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 val newIdx = exo.currentMediaItemIndex
                 if (newIdx != lastTrackedIndex && newIdx in videoUrls.indices) {
                     lastTrackedIndex = newIdx
+                    updateLastPlayedVideo(videoUrls[newIdx])
                     val saved = getSavedPosition(videoUrls[newIdx])
                     if (saved > 3_000L) {
                         pendingResumePosMs = saved

@@ -14,6 +14,9 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -36,6 +39,7 @@ class LocalMediaServer(private val context: Context) {
     fun start() {
         if (running) return
         running = true
+        startDiscoveryBeacon()
         pool.execute {
             try {
                 serverSocket = ServerSocket(PORT)
@@ -44,6 +48,41 @@ class LocalMediaServer(private val context: Context) {
                     pool.execute { handleClient(client) }
                 }
             } catch (_: Exception) {
+            }
+        }
+    }
+
+
+    private fun startDiscoveryBeacon() {
+        pool.execute {
+            var udpSocket: DatagramSocket? = null
+            try {
+                udpSocket = DatagramSocket().apply { broadcast = true }
+                while (running) {
+                    try {
+                        val ip = MainActivity.getLocalWifiIp()
+                        if (ip != "127.0.0.1") {
+                            val castFlag = if (ScreenCastHolder.isCasting) "1" else "0"
+                            val payload = "PHONETOTV:$ip:$PORT:$castFlag".toByteArray(Charsets.UTF_8)
+                            try {
+                                val bcast = InetAddress.getByName("255.255.255.255")
+                                udpSocket.send(DatagramPacket(payload, payload.size, bcast, DISCOVERY_PORT))
+                            } catch (_: Exception) {}
+                            val lastDot = ip.lastIndexOf('.')
+                            if (lastDot > 0) {
+                                try {
+                                    val subnet = InetAddress.getByName(ip.substring(0, lastDot) + ".255")
+                                    udpSocket.send(DatagramPacket(payload, payload.size, subnet, DISCOVERY_PORT))
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                    try { Thread.sleep(1200L) } catch (_: InterruptedException) { break }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { udpSocket?.close() } catch (_: Exception) {}
             }
         }
     }
@@ -85,8 +124,9 @@ class LocalMediaServer(private val context: Context) {
                 when {
                     path == "/" || path == "/index.html" -> serveHtml(out)
                     path == "/cast" -> serveCastHtml(out)
+                    path == "/api/ping" -> servePing(out)
                     path == "/api/cast/status" -> serveCastStatus(out)
-                    path == "/screen.mjpeg" -> { s.sendBufferSize = 64 * 1024; serveScreenMjpeg(BufferedOutputStream(s.getOutputStream(), 32 * 1024)) }
+                    path == "/screen.mjpeg" -> { s.sendBufferSize = 160 * 1024; serveScreenMjpeg(BufferedOutputStream(s.getOutputStream(), 64 * 1024)) }
                     path == "/screen.jpg" -> serveScreenJpg(out)
                     path == "/screen.wav" -> serveScreenWav(out)
                     path == "/screen.pcm" -> serveScreenPcm(out)
@@ -101,6 +141,15 @@ class LocalMediaServer(private val context: Context) {
         }
     }
 
+
+    private fun servePing(out: OutputStream) {
+        val json = JSONObject()
+            .put("app", "phone-to-tv")
+            .put("port", PORT)
+            .put("casting", ScreenCastHolder.isCasting)
+            .toString()
+        serveJson(out, json)
+    }
 
     private fun serveCastStatus(out: OutputStream) {
         val json = JSONObject()
@@ -750,6 +799,7 @@ class LocalMediaServer(private val context: Context) {
 
     companion object {
         const val PORT = 8080
+        const val DISCOVERY_PORT = 45678
         private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif")
         private val VIDEO_EXTS = setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi")
     }

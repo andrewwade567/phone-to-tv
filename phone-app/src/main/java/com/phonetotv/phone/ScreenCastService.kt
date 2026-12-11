@@ -53,7 +53,7 @@ class ScreenCastService : Service() {
     private var reusableRawBitmap: Bitmap? = null
     private var reusableCropBitmap: Bitmap? = null
     private var reusableCropCanvas: Canvas? = null
-    private val reusableBaos = ByteArrayOutputStream(48 * 1024)
+    private val reusableBaos = ByteArrayOutputStream(160 * 1024)
     private val srcRect = Rect()
     private val dstRect = Rect()
 
@@ -65,6 +65,7 @@ class ScreenCastService : Service() {
     private var audioRunning: Boolean = false
 
     private var mutePhoneSpeaker: Boolean = true
+    private var hdQuality: Boolean = true
     private var savedMusicVolume: Int = -1
     private var lastEncodeMs: Long = 0L
     private var lastRotCheckMs: Long = 0L
@@ -95,6 +96,7 @@ class ScreenCastService : Service() {
         }
 
         mutePhoneSpeaker = intent?.getBooleanExtra(EXTRA_MUTE_PHONE, true) ?: true
+        hdQuality = intent?.getBooleanExtra(EXTRA_HD_QUALITY, true) ?: true
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
@@ -186,7 +188,7 @@ class ScreenCastService : Service() {
     private fun computeCaptureSize(): Triple<Int, Int, Int> {
         val (rawW, rawH, dpi) = getRealDisplayDimensions()
         // Balanced crisp HD resolution for fast 25-30 FPS encoding + smooth TV decoding
-        val maxSide = if (rawW > rawH) 960.0 else 760.0
+        val maxSide = if (hdQuality) (if (rawW > rawH) 1600.0 else 1200.0) else (if (rawW > rawH) 1080.0 else 840.0)
         val scale = minOf(1.0, maxSide / maxOf(rawW, rawH).toDouble())
         val capW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(320)
         val capH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(320)
@@ -208,7 +210,8 @@ class ScreenCastService : Service() {
                 }
 
                 // Target ~30 FPS (33ms interval) for smooth motion
-                if (now - lastEncodeMs < 33L) return@setOnImageAvailableListener
+                val minIntervalMs = if (hdQuality) 40L else 33L
+                if (now - lastEncodeMs < minIntervalMs) return@setOnImageAvailableListener
                 lastEncodeMs = now
 
                 val imgW = image.width
@@ -266,7 +269,8 @@ class ScreenCastService : Service() {
                 }
 
                 reusableBaos.reset()
-                bmpToEncode.compress(Bitmap.CompressFormat.JPEG, 58, reusableBaos)
+                val jpegQuality = if (hdQuality) 84 else 68
+                bmpToEncode.compress(Bitmap.CompressFormat.JPEG, jpegQuality, reusableBaos)
                 ScreenCastHolder.updateFrame(reusableBaos.toByteArray(), targetW, targetH)
             } catch (_: Exception) {
             } finally {
@@ -547,7 +551,7 @@ class ScreenCastService : Service() {
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Casting Screen & TV-Only Audio")
-            .setContentText("Smooth 30 FPS mode active")
+            .setContentText(if (hdQuality) "Original HD Quality active" else "Fast Smooth mode active")
             .setSmallIcon(android.R.drawable.ic_menu_gallery)
             .setOngoing(true)
             .build()
@@ -561,5 +565,6 @@ class ScreenCastService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_MUTE_PHONE = "mute_phone"
+        const val EXTRA_HD_QUALITY = "hd_quality"
     }
 }
