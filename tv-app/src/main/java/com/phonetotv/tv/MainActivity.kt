@@ -3,7 +3,14 @@ package com.phonetotv.tv
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -16,6 +23,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
 import androidx.core.content.ContextCompat
@@ -42,6 +50,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
 
     private val prefs by lazy { getSharedPreferences("phone_to_tv_prefs", Context.MODE_PRIVATE) }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var connectivityManager: ConnectivityManager? = null
+    private var wifiCallbackRegistered = false
 
     @Volatile
     private var discoveryActive: Boolean = false
@@ -49,8 +60,46 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var allowAutoConnect: Boolean = true
 
+    @Volatile
+    private var currentConnectedIp: String = ""
+
+    @Volatile
+    private var currentConnectedPort: Int = 8080
+
+    @Volatile
+    private var currentWebUrl: String = ""
+
+    @Volatile
+    private var pendingWifiReconnect: Boolean = false
+
+    @Volatile
+    private var needsWebViewSyncOnResume: Boolean = false
+
+    @Volatile
+    private var lastReconnectAtMs: Long = 0L
+
     private var udpThread: Thread? = null
     private var udpSocket: DatagramSocket? = null
+
+    private val wifiSwitchRestartRunnable = Runnable {
+        onWifiNetworkChanged()
+    }
+
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            mainHandler.removeCallbacks(wifiSwitchRestartRunnable)
+            mainHandler.postDelayed(wifiSwitchRestartRunnable, 600L)
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            mainHandler.removeCallbacks(wifiSwitchRestartRunnable)
+            mainHandler.postDelayed(wifiSwitchRestartRunnable, 600L)
+        }
+
+        override fun onLost(network: Network) {
+            pendingWifiReconnect = true
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,7 +129,50 @@ class MainActivity : AppCompatActivity() {
         googlePhotosBtn.setOnClickListener { openPhoneScreenCast() }
         ipInput.requestFocus()
 
+        registerWifiWatcher()
         startAutoDiscoveryAndConnect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enableImmersiveFullscreen()
+        if (needsWebViewSyncOnResume && currentConnectedIp.isNotEmpty() && webView.visibility == View.VISIBLE) {
+            needsWebViewSyncOnResume = false
+            val targetUrl = if (currentWebUrl.contains("/cast")) {
+                "http://$currentConnectedIp:$currentConnectedPort/cast"
+            } else {
+                "http://$currentConnectedIp:$currentConnectedPort/"
+            }
+            openPhoneStorage(targetUrl, currentConnectedIp, currentConnectedPort)
+        }
+    }
+
+    private fun registerWifiWatcher() {
+        if (wifiCallbackRegistered) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            connectivityManager = cm
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(req, wifiCallback)
+            wifiCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onWifiNetworkChanged() {
+        // Only treat as a switch if we already had a connection or were waiting for one
+        if (currentConnectedIp.isNotEmpty() || webView.visibility == View.VISIBLE || onPhoneHostChangedListener != null) {
+            pendingWifiReconnect = true
+        }
+        if (webView.visibility != View.VISIBLE) {
+            allowAutoConnect = true
+            autoStatusText.text = "Wi-Fi switched • Searching for your phone..."
+            autoStatusText.visibility = View.VISIBLE
+        }
+        // Rebind UDP socket cleanly to the new Wi-Fi interface
+        restartUdpListener()
     }
 
     private fun startAutoDiscoveryAndConnect() {
@@ -105,53 +197,117 @@ class MainActivity : AppCompatActivity() {
             }.start()
         }
 
-        // 2. Live UDP Auto-Discovery listener (finds phone even if IP changed, or if user starts server later!)
+        // 2. Live UDP Auto-Discovery listener (finds phone even if IP or Wi-Fi changes!)
+        startUdpListenerLoop()
+    }
+
+    private fun restartUdpListener() {
+        try { udpSocket?.close() } catch (_: Exception) {}
+        udpSocket = null
+        if (!discoveryActive) {
+            discoveryActive = true
+            startUdpListenerLoop()
+        } else if (udpThread == null || udpThread?.isAlive != true) {
+            startUdpListenerLoop()
+        }
+    }
+
+    private fun startUdpListenerLoop() {
         udpThread = Thread {
-            try {
-                val sock = DatagramSocket(null).apply {
-                    reuseAddress = true
-                    soTimeout = 1500
-                    bind(InetSocketAddress(DISCOVERY_PORT))
-                }
-                udpSocket = sock
-                val buf = ByteArray(256)
-                while (discoveryActive) {
-                    try {
-                        val packet = DatagramPacket(buf, buf.size)
-                        sock.receive(packet)
-                        val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
-                        if (msg.startsWith("PHONETOTV:")) {
-                            val parts = msg.split(":")
-                            if (parts.size >= 3) {
-                                val foundIp = parts[1].trim()
-                                val foundPort = parts[2].trim().toIntOrNull() ?: 8080
-                                val isCasting = parts.getOrNull(3) == "1"
-                                if (foundIp.isNotEmpty()) {
-                                    runOnUiThread {
-                                        if (ipInput.text.toString().trim() != foundIp) {
-                                            ipInput.setText(foundIp)
-                                        }
-                                        saveRecentIp(foundIp)
-                                        if (allowAutoConnect && webView.visibility != View.VISIBLE) {
-                                            autoConnectFoundPhone(foundIp, foundPort, isCasting)
-                                        } else if (webView.visibility != View.VISIBLE) {
-                                            autoStatusText.text = "Phone Ready on Wi-Fi ($foundIp) — Click Connect or Cast"
+            val buf = ByteArray(256)
+            while (discoveryActive) {
+                try {
+                    val sock = DatagramSocket(null).apply {
+                        reuseAddress = true
+                        soTimeout = 1500
+                        bind(InetSocketAddress(DISCOVERY_PORT))
+                    }
+                    udpSocket = sock
+                    while (discoveryActive && !sock.isClosed) {
+                        try {
+                            val packet = DatagramPacket(buf, buf.size)
+                            sock.receive(packet)
+                            val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
+                            if (msg.startsWith("PHONETOTV:")) {
+                                val parts = msg.split(":")
+                                if (parts.size >= 3) {
+                                    val foundIp = parts[1].trim()
+                                    val foundPort = parts[2].trim().toIntOrNull() ?: 8080
+                                    val isCasting = parts.getOrNull(3) == "1"
+                                    if (foundIp.isNotEmpty()) {
+                                        runOnUiThread {
+                                            handleDiscoveredPhone(foundIp, foundPort, isCasting)
                                         }
                                     }
                                 }
                             }
+                        } catch (_: Exception) {
                         }
-                    } catch (_: Exception) {
                     }
+                } catch (_: Exception) {
+                    try { Thread.sleep(500L) } catch (_: InterruptedException) { break }
+                } finally {
+                    try { udpSocket?.close() } catch (_: Exception) {}
+                    udpSocket = null
                 }
-            } catch (_: Exception) {
-            } finally {
-                try { udpSocket?.close() } catch (_: Exception) {}
-                udpSocket = null
             }
         }.apply {
             name = "TvAutoDiscovery"
             start()
+        }
+    }
+
+    private fun handleDiscoveredPhone(foundIp: String, foundPort: Int, isCasting: Boolean) {
+        if (ipInput.text.toString().trim() != foundIp) {
+            ipInput.setText(foundIp)
+        }
+        saveRecentIp(foundIp)
+
+        val videoListener = onPhoneHostChangedListener
+        val ipChanged = currentConnectedIp.isNotEmpty() && foundIp != currentConnectedIp
+        val shouldSwitch = ipChanged || pendingWifiReconnect
+        val now = System.currentTimeMillis()
+
+        // Case 1: Native VideoPlayerActivity is currently playing in foreground
+        if (videoListener != null) {
+            val force = pendingWifiReconnect
+            if (shouldSwitch) {
+                currentConnectedIp = foundIp
+                currentConnectedPort = foundPort
+                pendingWifiReconnect = false
+                needsWebViewSyncOnResume = true
+            }
+            videoListener.invoke(foundIp, foundPort, force)
+            return
+        }
+
+        // Case 2: WebView is currently open (photo viewer, gallery, or Google Photos cast)
+        if (webView.visibility == View.VISIBLE) {
+            if (shouldSwitch && (now - lastReconnectAtMs > 2500L)) {
+                lastReconnectAtMs = now
+                pendingWifiReconnect = false
+                currentConnectedIp = foundIp
+                currentConnectedPort = foundPort
+                val wasCast = currentWebUrl.contains("/cast") || isCasting
+                val baseUrl = "http://$foundIp:$foundPort"
+                val targetUrl = if (wasCast) "$baseUrl/cast" else "$baseUrl/?autoResume=1"
+                openPhoneStorage(targetUrl, foundIp, foundPort)
+                Toast.makeText(
+                    this,
+                    "Wi-Fi switched • Reconnected ($foundIp)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        // Case 3: Connect screen is visible
+        if (allowAutoConnect || pendingWifiReconnect) {
+            pendingWifiReconnect = false
+            lastReconnectAtMs = now
+            autoConnectFoundPhone(foundIp, foundPort, isCasting)
+        } else {
+            autoStatusText.text = "Phone Ready on Wi-Fi ($foundIp) — Click Connect or Cast"
         }
     }
 
@@ -174,12 +330,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun autoConnectFoundPhone(ip: String, port: Int, isCasting: Boolean) {
         allowAutoConnect = false
-        ipInput.setText(ip)
-        saveRecentIp(ip)
-        val baseUrl = if (ip.contains(":")) "http://$ip" else "http://$ip:$port"
+        val hostOnly = ip.substringBefore(":")
+        val resolvedPort = if (ip.contains(":")) ip.substringAfter(":").toIntOrNull() ?: port else port
+        ipInput.setText(hostOnly)
+        saveRecentIp(hostOnly)
+        val baseUrl = "http://$hostOnly:$resolvedPort"
         val targetUrl = if (isCasting) "$baseUrl/cast" else "$baseUrl/?autoResume=1"
-        autoStatusText.text = "Connected to $ip!"
-        openPhoneStorage(targetUrl)
+        autoStatusText.text = "Connected to $hostOnly!"
+        openPhoneStorage(targetUrl, hostOnly, resolvedPort)
     }
 
     private fun attachFocusZoom(view: View) {
@@ -246,13 +404,23 @@ class MainActivity : AppCompatActivity() {
         webView.setBackgroundColor(ContextCompat.getColor(this, R.color.bg_deep))
         webView.webChromeClient = WebChromeClient()
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (!url.isNullOrEmpty() && url != "about:blank") {
+                    currentWebUrl = url
+                }
+            }
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    showConnectScreen("Could not reach phone server. Make sure Phone Media Server is running on same Wi-Fi.")
+                    // Keep auto-connect ON so Wi-Fi switching reconnects automatically!
+                    showConnectScreen(
+                        "Connection interrupted — Auto-reconnecting as soon as phone is on same Wi-Fi...",
+                        keepAutoConnect = true
+                    )
                 }
             }
         }
@@ -268,12 +436,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
         allowAutoConnect = false
-        val url = if (raw.contains(":")) "http://$raw" else "http://$raw:8080"
-        saveRecentIp(raw)
-        openPhoneStorage(url)
+        val hostOnly = raw.substringBefore(":")
+        val port = if (raw.contains(":")) raw.substringAfter(":").toIntOrNull() ?: 8080 else 8080
+        val url = "http://$hostOnly:$port/?autoResume=1"
+        saveRecentIp(hostOnly)
+        openPhoneStorage(url, hostOnly, port)
     }
 
-    private fun openPhoneStorage(url: String) {
+    private fun openPhoneStorage(url: String, hostIp: String = currentConnectedIp, hostPort: Int = currentConnectedPort) {
+        currentConnectedIp = hostIp
+        currentConnectedPort = hostPort
+        currentWebUrl = url
         errorText.visibility = View.GONE
         connectContainer.visibility = View.GONE
         webView.visibility = View.VISIBLE
@@ -293,19 +466,24 @@ class MainActivity : AppCompatActivity() {
             return
         }
         allowAutoConnect = false
-        val baseUrl = if (raw.contains(":")) "http://$raw" else "http://$raw:8080"
-        saveRecentIp(raw)
-        openPhoneStorage("$baseUrl/cast")
+        val hostOnly = raw.substringBefore(":")
+        val port = if (raw.contains(":")) raw.substringAfter(":").toIntOrNull() ?: 8080 else 8080
+        saveRecentIp(hostOnly)
+        openPhoneStorage("http://$hostOnly:$port/cast", hostOnly, port)
     }
 
-    private fun showConnectScreen(errorMessage: String? = null) {
-        allowAutoConnect = false
+    private fun showConnectScreen(errorMessage: String? = null, keepAutoConnect: Boolean = false) {
+        allowAutoConnect = keepAutoConnect
         webView.loadUrl("about:blank")
         webView.visibility = View.GONE
         connectContainer.visibility = View.VISIBLE
         renderRecentIps()
         if (!errorMessage.isNullOrEmpty()) showError(errorMessage)
         else errorText.visibility = View.GONE
+        if (keepAutoConnect) {
+            autoStatusText.text = "Auto-Connect: Waiting for your phone on Wi-Fi..."
+            autoStatusText.visibility = View.VISIBLE
+        }
         connectBtn.requestFocus()
     }
 
@@ -345,8 +523,9 @@ class MainActivity : AppCompatActivity() {
                 ).apply { marginEnd = 12 }
                 setOnClickListener {
                     allowAutoConnect = false
-                    val url = if (ip.contains(":")) "http://$ip" else "http://$ip:8080"
-                    openPhoneStorage(url)
+                    val hostOnly = ip.substringBefore(":")
+                    val port = if (ip.contains(":")) ip.substringAfter(":").toIntOrNull() ?: 8080 else 8080
+                    openPhoneStorage("http://$hostOnly:$port/?autoResume=1", hostOnly, port)
                 }
             }
             attachFocusZoom(btn)
@@ -356,13 +535,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && webView.visibility == View.VISIBLE) {
-            if (webView.canGoBack()) webView.goBack() else showConnectScreen()
+            if (webView.canGoBack()) webView.goBack() else showConnectScreen(keepAutoConnect = false)
             return true
         }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (wifiCallbackRegistered) {
+            try { connectivityManager?.unregisterNetworkCallback(wifiCallback) } catch (_: Exception) {}
+            wifiCallbackRegistered = false
+        }
         discoveryActive = false
         try { udpSocket?.close() } catch (_: Exception) {}
         try { udpThread?.interrupt() } catch (_: Exception) {}
@@ -371,5 +555,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val DISCOVERY_PORT = 45678
+
+        @Volatile
+        var onPhoneHostChangedListener: ((ip: String, port: Int, forceReconnect: Boolean) -> Unit)? = null
     }
 }

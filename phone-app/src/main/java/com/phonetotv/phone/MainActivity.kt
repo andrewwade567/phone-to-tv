@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var autoWifiCheck: CheckBox
     private lateinit var mutePhoneCheck: CheckBox
     private lateinit var hdQualityCheck: CheckBox
+    private lateinit var remoteSwipeBtn: AppCompatButton
     private lateinit var batteryOptBtn: AppCompatButton
     private lateinit var permissionBtn: AppCompatButton
 
@@ -90,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         autoWifiCheck = findViewById(R.id.autoWifiCheck)
         mutePhoneCheck = findViewById(R.id.mutePhoneCheck)
         hdQualityCheck = findViewById(R.id.hdQualityCheck)
+        remoteSwipeBtn = findViewById(R.id.remoteSwipeBtn)
         batteryOptBtn = findViewById(R.id.batteryOptBtn)
         permissionBtn = findViewById(R.id.permissionBtn)
 
@@ -122,7 +124,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 Toast.makeText(
                     this,
-                    if (prefix.isNotEmpty()) "Home Wi-Fi saved (${prefix}x). Auto-start ON!" else "Auto-start ON for Wi-Fi!",
+                    "Auto-start ON for any Wi-Fi! (Auto-pauses on 5G)",
                     Toast.LENGTH_LONG
                 ).show()
             } else {
@@ -132,7 +134,7 @@ class MainActivity : AppCompatActivity() {
                 if (MediaServerService.isRunning) {
                     ContextCompat.startForegroundService(this, Intent(this, MediaServerService::class.java))
                 }
-                Toast.makeText(this, "Home Wi-Fi Auto-Start turned OFF.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Wi-Fi Auto-Start turned OFF.", Toast.LENGTH_SHORT).show()
             }
             refreshUi()
         }
@@ -176,6 +178,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        remoteSwipeBtn.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(
+                    this,
+                    "Turn ON 'Phone to TV Remote Swipe' in Downloaded Apps",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {
+            }
+        }
         batteryOptBtn.setOnClickListener { requestIgnoreBatteryOptimizations() }
         permissionBtn.setOnClickListener { requestStoragePermission() }
         requestNotificationPermissionIfNeeded()
@@ -239,12 +252,10 @@ class MainActivity : AppCompatActivity() {
         fullUrlHint.text = "Browser URL: http://$ip:${LocalMediaServer.PORT}  •  TV Auto-Connects"
 
         val autoOn = serverPrefs.getBoolean(MediaServerService.KEY_AUTO_WIFI, false)
-        val homePrefix = serverPrefs.getString(MediaServerService.KEY_HOME_PREFIX, "") ?: ""
         homeWifiHint.text = if (autoOn) {
-            if (homePrefix.isNotEmpty()) "Home Wi-Fi locked: ${homePrefix}x (Auto-pauses on 5G)"
-            else "Auto-starts on any Wi-Fi (Auto-pauses on 5G)"
+            "Auto-runs on ANY Wi-Fi network (Auto-pauses on 5G)"
         } else {
-            "Turn ON while connected to Home Wi-Fi"
+            "Turn ON to auto-start on any Wi-Fi & switch seamlessly"
         }
 
         if (MediaServerService.isRunning) {
@@ -280,6 +291,11 @@ class MainActivity : AppCompatActivity() {
             castScreenBtn.setTextColor(ContextCompat.getColor(this, R.color.bg_deep))
         }
 
+        remoteSwipeBtn.text = if (RemoteControlAccessibilityService.isEnabled) {
+            "TV Remote Swipe Control: ON"
+        } else {
+            "Enable TV Remote Swipe Control (Google Photos)"
+        }
         batteryOptBtn.visibility = if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
         permissionBtn.text = if (hasStoragePermission()) "Storage Access Granted" else "Grant All Storage Access"
     }

@@ -84,7 +84,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="32dp"
-                android:text="Turn ON while connected to Home Wi-Fi"
+                android:text="Turn ON to auto-start on any Wi-Fi &amp; switch seamlessly"
                 android:textColor="@color/text_muted"
                 android:textSize="12sp" />
 
@@ -120,6 +120,17 @@
                 android:checked="true"
                 android:text="Original HD quality (uncheck for lower Wi-Fi speed)"
                 android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/remoteSwipeBtn"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/btn_outline"
+                android:text="Enable TV Remote Swipe Control (Google Photos)"
+                android:textAllCaps="false"
+                android:textColor="@color/green_on"
                 android:textSize="13sp" />
 
             <androidx.appcompat.widget.AppCompatButton

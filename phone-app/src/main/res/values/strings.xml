@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Phone Media Server</string>
+    <string name="accessibility_desc">Allows your Redmi/Mi TV remote arrows to swipe Next/Previous photos and Play/Pause in Google Photos while casting.</string>
 </resources>

@@ -28,21 +28,28 @@ class MediaServerService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var wifiCallbackRegistered = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val evaluateRunnable = Runnable { evaluateWifiAndToggleServer() }
 
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            mainHandler.postDelayed({ evaluateWifiAndToggleServer() }, 800L)
+            scheduleEvaluate(700L)
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            mainHandler.postDelayed({ evaluateWifiAndToggleServer() }, 500L)
+            scheduleEvaluate(500L)
         }
 
         override fun onLost(network: Network) {
-            mainHandler.postDelayed({ evaluateWifiAndToggleServer() }, 500L)
+            // Short delay so switching from Wi-Fi A to Wi-Fi B stays smooth
+            scheduleEvaluate(1500L)
         }
+    }
+
+    private fun scheduleEvaluate(delayMs: Long) {
+        mainHandler.removeCallbacks(evaluateRunnable)
+        mainHandler.postDelayed(evaluateRunnable, delayMs)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -82,20 +89,16 @@ class MediaServerService : Service() {
 
     private fun evaluateWifiAndToggleServer() {
         val autoWifi = prefs.getBoolean(KEY_AUTO_WIFI, false)
-        val homePrefix = (prefs.getString(KEY_HOME_PREFIX, "") ?: "").trim()
         val ip = MainActivity.getLocalWifiIp()
         val onWifi = isWifiConnectedNow() && ip != "127.0.0.1"
 
-        val shouldServe = if (!autoWifi) {
-            true
-        } else {
-            onWifi && (homePrefix.isEmpty() || ip.startsWith(homePrefix))
-        }
+        // When Auto-Start on Wi-Fi is enabled, serve on ANY Wi-Fi network (and pause on 5G/mobile data)
+        val shouldServe = if (!autoWifi) true else onWifi
 
         if (shouldServe) {
             startHttpServer(ip, autoWifi)
         } else {
-            pauseHttpServerToStandby(homePrefix)
+            pauseHttpServerToStandby()
         }
     }
 
@@ -106,24 +109,19 @@ class MediaServerService : Service() {
         }
         isServing = true
         val msg = if (autoWifi) {
-            "Home Wi-Fi Ready ($ip) • Auto-connects to Mi TV"
+            "Any Wi-Fi Ready ($ip) • Auto-connects to Mi TV"
         } else {
             "Ready on Wi-Fi ($ip) • Auto-connects to Mi TV"
         }
         updateNotification("Phone Media Server Running", msg)
     }
 
-    private fun pauseHttpServerToStandby(homePrefix: String) {
+    private fun pauseHttpServerToStandby() {
         server?.stop()
         server = null
         releaseLocks()
         isServing = false
-        val hint = if (homePrefix.isNotEmpty()) {
-            "Waiting for Home Wi-Fi (${homePrefix}x)..."
-        } else {
-            "Waiting for Wi-Fi connection..."
-        }
-        updateNotification("Phone Media Server (Standby)", hint)
+        updateNotification("Phone Media Server (Standby)", "Waiting for any Wi-Fi connection...")
     }
 
     @Suppress("DEPRECATION")

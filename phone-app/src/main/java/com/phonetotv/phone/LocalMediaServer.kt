@@ -17,6 +17,7 @@ import java.io.RandomAccessFile
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -56,29 +57,50 @@ class LocalMediaServer(private val context: Context) {
     private fun startDiscoveryBeacon() {
         pool.execute {
             var udpSocket: DatagramSocket? = null
+            var lastBroadcastIp = ""
             try {
-                udpSocket = DatagramSocket().apply { broadcast = true }
                 while (running) {
                     try {
                         val ip = MainActivity.getLocalWifiIp()
                         if (ip != "127.0.0.1") {
+                            if (udpSocket == null || ip != lastBroadcastIp) {
+                                try { udpSocket?.close() } catch (_: Exception) {}
+                                udpSocket = DatagramSocket().apply { broadcast = true }
+                                lastBroadcastIp = ip
+                            }
+                            val sock = udpSocket ?: continue
                             val castFlag = if (ScreenCastHolder.isCasting) "1" else "0"
                             val payload = "PHONETOTV:$ip:$PORT:$castFlag".toByteArray(Charsets.UTF_8)
-                            try {
-                                val bcast = InetAddress.getByName("255.255.255.255")
-                                udpSocket.send(DatagramPacket(payload, payload.size, bcast, DISCOVERY_PORT))
-                            } catch (_: Exception) {}
+                            val targets = LinkedHashSet<InetAddress>()
+                            try { targets.add(InetAddress.getByName("255.255.255.255")) } catch (_: Exception) {}
                             val lastDot = ip.lastIndexOf('.')
                             if (lastDot > 0) {
+                                try { targets.add(InetAddress.getByName(ip.substring(0, lastDot) + ".255")) } catch (_: Exception) {}
+                            }
+                            try {
+                                val ifaces = NetworkInterface.getNetworkInterfaces()
+                                while (ifaces != null && ifaces.hasMoreElements()) {
+                                    val nif = ifaces.nextElement()
+                                    if (nif.isLoopback || !nif.isUp) continue
+                                    for (ia in nif.interfaceAddresses) {
+                                        val b = ia.broadcast
+                                        if (b != null) targets.add(b)
+                                    }
+                                }
+                            } catch (_: Exception) {}
+
+                            for (target in targets) {
                                 try {
-                                    val subnet = InetAddress.getByName(ip.substring(0, lastDot) + ".255")
-                                    udpSocket.send(DatagramPacket(payload, payload.size, subnet, DISCOVERY_PORT))
+                                    sock.send(DatagramPacket(payload, payload.size, target, DISCOVERY_PORT))
                                 } catch (_: Exception) {}
                             }
                         }
                     } catch (_: Exception) {
+                        try { udpSocket?.close() } catch (_: Exception) {}
+                        udpSocket = null
+                        lastBroadcastIp = ""
                     }
-                    try { Thread.sleep(1200L) } catch (_: InterruptedException) { break }
+                    try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
                 }
             } catch (_: Exception) {
             } finally {
@@ -126,6 +148,7 @@ class LocalMediaServer(private val context: Context) {
                     path == "/cast" -> serveCastHtml(out)
                     path == "/api/ping" -> servePing(out)
                     path == "/api/cast/status" -> serveCastStatus(out)
+                    path == "/api/remote" -> serveRemoteAction(out, parseQueryParam(query, "action"))
                     path == "/screen.mjpeg" -> { s.sendBufferSize = 160 * 1024; serveScreenMjpeg(BufferedOutputStream(s.getOutputStream(), 64 * 1024)) }
                     path == "/screen.jpg" -> serveScreenJpg(out)
                     path == "/screen.wav" -> serveScreenWav(out)
@@ -151,11 +174,23 @@ class LocalMediaServer(private val context: Context) {
         serveJson(out, json)
     }
 
+    private fun serveRemoteAction(out: OutputStream, action: String) {
+        val enabled = RemoteControlAccessibilityService.isEnabled
+        val ok = if (enabled) RemoteControlAccessibilityService.handleAction(action) else false
+        val json = JSONObject()
+            .put("ok", ok)
+            .put("enabled", enabled)
+            .put("action", action)
+            .toString()
+        serveJson(out, json)
+    }
+
     private fun serveCastStatus(out: OutputStream) {
         val json = JSONObject()
             .put("active", ScreenCastHolder.isCasting)
             .put("hasFrame", ScreenCastHolder.latestJpeg != null)
             .put("hasAudio", ScreenCastHolder.isAudioActive)
+            .put("remoteEnabled", RemoteControlAccessibilityService.isEnabled)
             .put("width", ScreenCastHolder.frameWidth)
             .put("height", ScreenCastHolder.frameHeight)
             .put("seq", ScreenCastHolder.frameSeq)
@@ -315,7 +350,6 @@ class LocalMediaServer(private val context: Context) {
     transition: transform 0.18s ease;
   }
   #castImg.cover { object-fit: cover; }
-  #castImg.stretch { object-fit: fill; }
   #osd {
     position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
     background: rgba(10, 15, 28, 0.92); border: 2px solid #facc15; color: #facc15;
@@ -365,13 +399,13 @@ class LocalMediaServer(private val context: Context) {
   </div>
   <div id="waitWrap">
     <div class="card">
-      <span class="pill">SAME WI-FI &bull; 1-CLICK REMOTE FULLSCREEN &bull; TV AUDIO</span>
+      <span class="pill">SAME WI-FI &bull; REMOTE SWIPE CONTROL &bull; TV AUDIO</span>
       <h1>Google Photos &mdash; Live Phone Cast</h1>
-      <p>Press <b>OK</b> on your TV remote anytime to expand a horizontal video to 100% Full Screen (even without rotating your phone).</p>
+      <p>Control Google Photos hands-free right from your Redmi TV remote!</p>
       <div class="steps">
-        <div class="step"><b>1.</b> On your phone, tap <b>Cast Screen to TV (Google Photos)</b> &rarr; <b>Start now</b>.</div>
-        <div class="step"><b>2.</b> Press <b>OK</b> on TV remote = <b>Full Horizontal Screen</b> / Normal Screen.</div>
-        <div class="step"><b>3.</b> <b>Up / Down</b> = Zoom +/- &bull; <b>Left / Right</b> = Rotate 90&deg;.</div>
+        <div class="step"><b>Right / Left</b> = Next / Previous Photo in Google Photos.</div>
+        <div class="step"><b>OK</b> = Full Horizontal Screen / Normal Screen &bull; <b>Down</b> = Play / Pause Video.</div>
+        <div class="step"><b>Up</b> = Zoom (100% / 120% / 140%).</div>
       </div>
       <div class="actions">
         <button class="btn" id="backBtn" onclick="window.location.href='/'">Back to Phone Storage</button>
@@ -385,11 +419,11 @@ class LocalMediaServer(private val context: Context) {
   const castImg = document.getElementById('castImg');
   const osd = document.getElementById('osd');
   let isLive = false;
+  let remoteEnabled = false;
   let audioRunning = false;
   let audioAbort = null;
   let audioCtx = null;
-  let horizontalFull = false; // 1-click OK toggle for portrait -> full horizontal TV screen!
-  let rotAngle = 0;
+  let horizontalFull = false;
   let manualZoom = 1.0;
   let lastIsLandscape = null;
   let osdTimer = null;
@@ -402,19 +436,12 @@ class LocalMediaServer(private val context: Context) {
   }
 
   function applyTransform() {
-    castImg.classList.remove('cover', 'stretch');
-    const isLand = (lastIsLandscape === true) || rotAngle === 90 || rotAngle === 270;
+    castImg.classList.remove('cover');
+    const isLand = (lastIsLandscape === true);
     if (horizontalFull || isLand) {
       castImg.classList.add('cover');
     }
-    if (rotAngle === 90 || rotAngle === 270) {
-      castImg.style.width = '100vh';
-      castImg.style.height = '100vw';
-    } else {
-      castImg.style.width = '100vw';
-      castImg.style.height = '100vh';
-    }
-    castImg.style.transform = 'rotate(' + rotAngle + 'deg) scale(' + manualZoom.toFixed(2) + ')';
+    castImg.style.transform = 'scale(' + manualZoom.toFixed(2) + ')';
   }
 
   function reloadMjpeg() {
@@ -422,6 +449,18 @@ class LocalMediaServer(private val context: Context) {
     setTimeout(() => {
       if (isLive) castImg.src = '/screen.mjpeg?t=' + Date.now();
     }, 60);
+  }
+
+  async function sendRemote(action, label) {
+    try {
+      const r = await fetch('/api/remote?action=' + encodeURIComponent(action), { cache: 'no-store' });
+      const d = await r.json();
+      if (d.ok) {
+        showOsd(label);
+      } else if (!d.enabled) {
+        showOsd('Enable "TV Remote Swipe Control" in Phone App first');
+      }
+    } catch (_) {}
   }
 
   async function startPcmAudio() {
@@ -482,7 +521,8 @@ class LocalMediaServer(private val context: Context) {
     }
   }
 
-  function startStream(hasAudio, w, h) {
+  function startStream(hasAudio, w, h, hasRemote) {
+    remoteEnabled = hasRemote;
     const isLandNow = (w > 0 && h > 0) ? (w > h) : lastIsLandscape;
     const orientationFlipped = (lastIsLandscape !== null && isLandNow !== null && isLandNow !== lastIsLandscape);
     if (isLandNow !== null) lastIsLandscape = isLandNow;
@@ -493,7 +533,7 @@ class LocalMediaServer(private val context: Context) {
       stage.classList.add('live');
       applyTransform();
       castImg.src = '/screen.mjpeg?t=' + Date.now();
-      showOsd('Press OK = Full Horizontal Screen  •  Up/Down = Zoom');
+      showOsd(hasRemote ? 'Left/Right: Swipe  •  OK: Fullscreen  •  Down: Play/Pause' : 'OK: Full Horizontal Screen  •  Up: Zoom');
     } else if (orientationFlipped) {
       manualZoom = 1.0;
       horizontalFull = false;
@@ -511,7 +551,6 @@ class LocalMediaServer(private val context: Context) {
     lastIsLandscape = null;
     horizontalFull = false;
     manualZoom = 1.0;
-    rotAngle = 0;
     castImg.src = '';
     stopPcmAudio();
     stage.classList.remove('live');
@@ -528,30 +567,26 @@ class LocalMediaServer(private val context: Context) {
   document.addEventListener('keydown', (e) => {
     if (!isLive) return;
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      sendRemote('next', 'Next Photo ▶');
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      sendRemote('prev', '◀ Previous Photo');
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      sendRemote('tap', 'Play / Pause');
+    } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       horizontalFull = !horizontalFull;
       manualZoom = 1.0;
       applyTransform();
       showOsd(horizontalFull ? 'Full Horizontal Screen (OK to exit)' : 'Normal Screen');
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      rotAngle = (rotAngle + 90) % 360;
-      applyTransform();
-      showOsd('Rotate: ' + rotAngle + '°');
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      rotAngle = (rotAngle + 270) % 360;
-      applyTransform();
-      showOsd('Rotate: ' + rotAngle + '°');
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      manualZoom = Math.min(2.2, manualZoom + 0.1);
-      applyTransform();
-      showOsd('Zoom: ' + Math.round(manualZoom * 100) + '%');
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      manualZoom = Math.max(0.8, manualZoom - 0.1);
+      const levels = [1.0, 1.2, 1.4, 1.6];
+      const idx = levels.findIndex(v => Math.abs(v - manualZoom) < 0.05);
+      manualZoom = levels[(idx + 1) % levels.length];
       applyTransform();
       showOsd('Zoom: ' + Math.round(manualZoom * 100) + '%');
     }
@@ -561,7 +596,7 @@ class LocalMediaServer(private val context: Context) {
     try {
       const r = await fetch('/api/cast/status', { cache: 'no-store' });
       const d = await r.json();
-      if (d.active) startStream(!!d.hasAudio, d.width || 0, d.height || 0);
+      if (d.active) startStream(!!d.hasAudio, d.width || 0, d.height || 0, !!d.remoteEnabled);
       else stopStream();
     } catch (_) {}
   }

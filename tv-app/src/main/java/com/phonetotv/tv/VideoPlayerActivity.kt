@@ -14,6 +14,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -34,6 +35,10 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var lastTrackedIndex: Int = 0
     private var pendingResumePosMs: Long = 0L
     private var hasReadyPlayback: Boolean = false
+    private var currentVideoHost: String = ""
+    private var waitingForReconnect: Boolean = false
+    private var lastKnownGoodPosMs: Long = 0L
+    private var lastHostSwitchAtMs: Long = 0L
 
     private val resumePrefs by lazy { getSharedPreferences("video_resume_prefs", Context.MODE_PRIVATE) }
     private val appPrefs by lazy { getSharedPreferences("phone_to_tv_prefs", Context.MODE_PRIVATE) }
@@ -67,6 +72,80 @@ class VideoPlayerActivity : AppCompatActivity() {
         val urlsJson = intent.getStringExtra(EXTRA_URLS) ?: "[]"
         val startIdx = intent.getIntExtra(EXTRA_INDEX, 0)
         initPlayer(urlsJson, startIdx)
+
+        MainActivity.onPhoneHostChangedListener = { newIp, newPort, forceReconnect ->
+            runOnUiThread {
+                val newHost = "$newIp:$newPort"
+                if (newHost != currentVideoHost || waitingForReconnect || forceReconnect) {
+                    reconnectToNewHost(newHost)
+                }
+            }
+        }
+    }
+
+    private fun extractHostPort(url: String): String {
+        return try {
+            val u = Uri.parse(url)
+            val h = u.host ?: ""
+            val p = if (u.port > 0) u.port else 8080
+            if (h.isNotEmpty()) "$h:$p" else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun rewriteUrlHost(url: String, newHostPort: String): String {
+        return try {
+            val u = Uri.parse(url)
+            val path = u.encodedPath ?: ""
+            val query = u.encodedQuery
+            if (query != null) "http://$newHostPort$path?$query" else "http://$newHostPort$path"
+        } catch (_: Exception) {
+            url
+        }
+    }
+
+    private fun reconnectToNewHost(newHostPort: String) {
+        val exo = player ?: return
+        if (videoUrls.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (newHostPort == currentVideoHost && !waitingForReconnect && (now - lastHostSwitchAtMs < 3000L)) {
+            return
+        }
+        if (now - lastHostSwitchAtMs < 1800L && newHostPort == currentVideoHost) {
+            return
+        }
+        lastHostSwitchAtMs = now
+
+        val idx = exo.currentMediaItemIndex.coerceIn(0, videoUrls.lastIndex)
+        val livePos = if (hasReadyPlayback && exo.currentPosition >= 3_000L) exo.currentPosition else 0L
+        val savedPos = getSavedPosition(videoUrls[idx])
+        val resumeMs = maxOf(livePos, lastKnownGoodPosMs, savedPos)
+
+        if (resumeMs >= 3_000L) {
+            resumePrefs.edit().putLong(resumeKeyFor(videoUrls[idx]), resumeMs).commit()
+        }
+
+        val updatedUrls = videoUrls.map { rewriteUrlHost(it, newHostPort) }
+        val updatedItems = updatedUrls.map { MediaItem.fromUri(it) }
+
+        videoUrls = updatedUrls
+        currentVideoHost = newHostPort
+        waitingForReconnect = false
+        hasReadyPlayback = false
+        pendingResumePosMs = resumeMs
+        lastKnownGoodPosMs = resumeMs
+
+        exo.setMediaItems(updatedItems, idx, resumeMs)
+        exo.prepare()
+        exo.playWhenReady = true
+
+        val label = if (resumeMs >= 3_000L) {
+            "Wi-Fi switched • Resuming at ${fmtMs(resumeMs)}"
+        } else {
+            "Wi-Fi switched • Reconnected"
+        }
+        showOsd(label, durationMs = 2600L)
     }
 
     private fun enableImmersiveFullscreen() {
@@ -118,9 +197,11 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         // Only clear if actually near the end; NEVER overwrite a saved position with 0 during startup/buffering
         if (dur > 10_000L && pos >= dur - 5_000L) {
+            lastKnownGoodPosMs = 0L
             val ed = resumePrefs.edit().remove(key)
             if (sync) ed.commit() else ed.apply()
         } else if (pos >= 3_000L) {
+            lastKnownGoodPosMs = pos
             val ed = resumePrefs.edit().putLong(key, pos)
             if (sync) ed.commit() else ed.apply()
         }
@@ -146,11 +227,13 @@ class VideoPlayerActivity : AppCompatActivity() {
             items.add(MediaItem.fromUri(u))
         }
         videoUrls = urls
+        currentVideoHost = urls.firstOrNull()?.let { extractHostPort(it) } ?: ""
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     hasReadyPlayback = true
+                    waitingForReconnect = false
                     if (pendingResumePosMs > 3_000L) {
                         val target = pendingResumePosMs
                         pendingResumePosMs = 0L
@@ -159,6 +242,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                         if (safeTarget > 3_000L && kotlin.math.abs(exo.currentPosition - safeTarget) > 2_000L) {
                             exo.seekTo(safeTarget)
                         }
+                        lastKnownGoodPosMs = safeTarget
                         showOsd("Resumed at ${fmtMs(safeTarget)}")
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
@@ -169,14 +253,22 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onPlayerError(error: PlaybackException) {
+                saveCurrentPosition(sync = true)
+                waitingForReconnect = true
+                showOsd("Wi-Fi changed • Waiting for phone to reconnect...", durationMs = 10_000L)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val newIdx = exo.currentMediaItemIndex
                 if (newIdx != lastTrackedIndex && newIdx in videoUrls.indices) {
                     lastTrackedIndex = newIdx
+                    lastKnownGoodPosMs = 0L
                     updateLastPlayedVideo(videoUrls[newIdx])
                     val saved = getSavedPosition(videoUrls[newIdx])
                     if (saved > 3_000L) {
                         pendingResumePosMs = saved
+                        lastKnownGoodPosMs = saved
                         exo.seekTo(saved)
                         showOsd("Resumed at ${fmtMs(saved)}")
                     }
@@ -189,6 +281,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             lastTrackedIndex = safeIdx
             val savedPos = getSavedPosition(videoUrls[safeIdx])
             pendingResumePosMs = savedPos
+            lastKnownGoodPosMs = savedPos
             exo.setMediaItems(items, safeIdx, savedPos)
             exo.prepare()
             exo.playWhenReady = true
@@ -204,11 +297,11 @@ class VideoPlayerActivity : AppCompatActivity() {
         handler.postDelayed(saveProgressRunnable, 2500L)
     }
 
-    private fun showOsd(msg: String) {
+    private fun showOsd(msg: String, durationMs: Long = 1600L) {
         osdToast.text = msg
         osdToast.visibility = View.VISIBLE
         handler.removeCallbacks(hideToastRunnable)
-        handler.postDelayed(hideToastRunnable, 1600)
+        handler.postDelayed(hideToastRunnable, durationMs)
     }
 
     private fun fmtMs(ms: Long): String {
@@ -228,6 +321,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = if (dur > 0) (exo.currentPosition + 10_000L).coerceAtMost(dur) else exo.currentPosition + 10_000L
                     exo.seekTo(target)
+                    lastKnownGoodPosMs = target
                     saveCurrentPosition(sync = true)
                     showOsd("+10s  (${fmtMs(target)} / ${fmtMs(dur)})")
                     playerView.showController()
@@ -237,6 +331,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
                     exo.seekTo(target)
+                    lastKnownGoodPosMs = target
                     saveCurrentPosition(sync = true)
                     showOsd("-10s  (${fmtMs(target)} / ${fmtMs(dur)})")
                     playerView.showController()
@@ -289,6 +384,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        MainActivity.onPhoneHostChangedListener = null
         saveCurrentPosition(sync = true)
         handler.removeCallbacks(saveProgressRunnable)
         handler.removeCallbacks(hideToastRunnable)
