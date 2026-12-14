@@ -1,12 +1,16 @@
 package com.phonetotv.tv
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
@@ -15,7 +19,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -39,6 +42,9 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var waitingForReconnect: Boolean = false
     private var lastKnownGoodPosMs: Long = 0L
     private var lastHostSwitchAtMs: Long = 0L
+    private var controllerNavMode: Boolean = false
+    private var hasPlayedEntryAnim: Boolean = false
+    private var isClosing: Boolean = false
 
     private val resumePrefs by lazy { getSharedPreferences("video_resume_prefs", Context.MODE_PRIVATE) }
     private val appPrefs by lazy { getSharedPreferences("phone_to_tv_prefs", Context.MODE_PRIVATE) }
@@ -58,9 +64,6 @@ class VideoPlayerActivity : AppCompatActivity() {
     )
     private var resizeIdx = 0
 
-    private val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
-    private var speedIdx = 0
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_video_player)
@@ -69,9 +72,17 @@ class VideoPlayerActivity : AppCompatActivity() {
         playerView = findViewById(R.id.playerView)
         osdToast = findViewById(R.id.osdToast)
 
+        // Start zoomed-out & faded so the video expands smoothly into fullscreen
+        playerView.scaleX = 0.70f
+        playerView.scaleY = 0.70f
+        playerView.alpha = 0f
+
         val urlsJson = intent.getStringExtra(EXTRA_URLS) ?: "[]"
         val startIdx = intent.getIntExtra(EXTRA_INDEX, 0)
         initPlayer(urlsJson, startIdx)
+
+        // Safety fallback so entry animation still runs cleanly even if buffering takes a moment
+        handler.postDelayed({ runFullscreenExpandAnim() }, 650L)
 
         MainActivity.onPhoneHostChangedListener = { newIp, newPort, forceReconnect ->
             runOnUiThread {
@@ -148,6 +159,42 @@ class VideoPlayerActivity : AppCompatActivity() {
         showOsd(label, durationMs = 2600L)
     }
 
+    private fun runFullscreenExpandAnim() {
+        if (hasPlayedEntryAnim || isClosing) return
+        hasPlayedEntryAnim = true
+        playerView.animate().cancel()
+        playerView.pivotX = playerView.width / 2f
+        playerView.pivotY = playerView.height / 2f
+        playerView.animate()
+            .scaleX(1.0f)
+            .scaleY(1.0f)
+            .alpha(1.0f)
+            .setDuration(900L)
+            .setInterpolator(PathInterpolator(0.16f, 1.0f, 0.3f, 1.0f))
+            .start()
+    }
+
+    private fun animateExitAndFinish() {
+        if (isClosing) return
+        isClosing = true
+        saveCurrentPosition(sync = true)
+        playerView.hideController()
+        player?.pause()
+        playerView.animate().cancel()
+        playerView.animate()
+            .scaleX(0.80f)
+            .scaleY(0.80f)
+            .alpha(0f)
+            .setDuration(320L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+            .start()
+    }
+
     private fun enableImmersiveFullscreen() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -207,6 +254,50 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupControllerFocusHighlights() {
+        val ids = intArrayOf(
+            androidx.media3.ui.R.id.exo_settings,
+            androidx.media3.ui.R.id.exo_play_pause,
+            androidx.media3.ui.R.id.exo_prev,
+            androidx.media3.ui.R.id.exo_next,
+            androidx.media3.ui.R.id.exo_rew,
+            androidx.media3.ui.R.id.exo_ffwd
+        )
+        for (id in ids) {
+            val btn = playerView.findViewById<View>(id) ?: continue
+            btn.isFocusable = true
+            btn.setOnFocusChangeListener { v, hasFocus ->
+                if (hasFocus) {
+                    val bg = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#66FACC15"))
+                        setStroke(4, Color.parseColor("#FACC15"))
+                    }
+                    v.background = bg
+                    v.animate().scaleX(1.25f).scaleY(1.25f).setDuration(100).start()
+                } else {
+                    v.background = null
+                    v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(100).start()
+                }
+            }
+        }
+    }
+
+    private fun openControlsAndFocusSettings() {
+        controllerNavMode = true
+        playerView.controllerShowTimeoutMs = 6000
+        playerView.showController()
+        playerView.post {
+            setupControllerFocusHighlights()
+            val settingsBtn = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_settings)
+            if (settingsBtn != null && settingsBtn.visibility == View.VISIBLE) {
+                settingsBtn.isFocusable = true
+                settingsBtn.requestFocus()
+            }
+        }
+        showOsd("Controls Open • Press OK on Settings (Back to hide)", durationMs = 2200L)
+    }
+
     private fun initPlayer(urlsJson: String, startIdx: Int) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 45_000, 1_000, 2_000)
@@ -253,6 +344,10 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                runFullscreenExpandAnim()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 saveCurrentPosition(sync = true)
                 waitingForReconnect = true
@@ -293,6 +388,14 @@ class VideoPlayerActivity : AppCompatActivity() {
         playerView.player = exo
         playerView.controllerShowTimeoutMs = 2500
         playerView.resizeMode = resizeModes[resizeIdx].first
+        playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+            if (visibility != View.VISIBLE) {
+                controllerNavMode = false
+                playerView.controllerShowTimeoutMs = 2500
+            } else {
+                setupControllerFocusHighlights()
+            }
+        })
         player = exo
         handler.postDelayed(saveProgressRunnable, 2500L)
     }
@@ -316,6 +419,16 @@ class VideoPlayerActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val exo = player
         if (event.action == KeyEvent.ACTION_DOWN && exo != null) {
+            // When user pressed Down/Menu to navigate Player Controls & Settings, let D-pad work natively!
+            if (controllerNavMode) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    controllerNavMode = false
+                    playerView.hideController()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                     val dur = exo.duration.coerceAtLeast(0L)
@@ -352,19 +465,23 @@ class VideoPlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     resizeIdx = (resizeIdx + 1) % resizeModes.size
                     playerView.resizeMode = resizeModes[resizeIdx].first
+                    playerView.scaleX = 0.93f
+                    playerView.scaleY = 0.93f
+                    playerView.animate()
+                        .scaleX(1.0f)
+                        .scaleY(1.0f)
+                        .setDuration(320L)
+                        .setInterpolator(PathInterpolator(0.16f, 1.0f, 0.3f, 1.0f))
+                        .start()
                     showOsd(resizeModes[resizeIdx].second)
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    speedIdx = (speedIdx + 1) % speeds.size
-                    val spd = speeds[speedIdx]
-                    exo.playbackParameters = PlaybackParameters(spd)
-                    showOsd("Speed: ${spd}x")
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
+                    openControlsAndFocusSettings()
                     return true
                 }
                 KeyEvent.KEYCODE_BACK -> {
-                    saveCurrentPosition(sync = true)
-                    finish()
+                    animateExitAndFinish()
                     return true
                 }
             }

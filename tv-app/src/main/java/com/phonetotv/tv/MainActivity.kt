@@ -368,6 +368,8 @@ class MainActivity : AppCompatActivity() {
                     putExtra(VideoPlayerActivity.EXTRA_INDEX, startIndex)
                 }
                 startActivity(intent)
+                @Suppress("DEPRECATION")
+                overridePendingTransition(android.R.anim.fade_in, 0)
             }
         }
 
