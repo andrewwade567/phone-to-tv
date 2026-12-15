@@ -1,16 +1,24 @@
 package com.phonetotv.tv
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
@@ -31,6 +39,7 @@ import java.util.Locale
 @OptIn(UnstableApi::class)
 class VideoPlayerActivity : AppCompatActivity() {
 
+    private lateinit var videoRoot: FrameLayout
     private lateinit var playerView: PlayerView
     private lateinit var osdToast: TextView
     private var player: ExoPlayer? = null
@@ -45,6 +54,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var controllerNavMode: Boolean = false
     private var hasPlayedEntryAnim: Boolean = false
     private var isClosing: Boolean = false
+    private var sizeAnimator: ValueAnimator? = null
 
     private val resumePrefs by lazy { getSharedPreferences("video_resume_prefs", Context.MODE_PRIVATE) }
     private val appPrefs by lazy { getSharedPreferences("phone_to_tv_prefs", Context.MODE_PRIVATE) }
@@ -66,23 +76,25 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+        }
         setContentView(R.layout.activity_video_player)
         enableImmersiveFullscreen()
 
+        videoRoot = findViewById(R.id.videoRoot)
         playerView = findViewById(R.id.playerView)
         osdToast = findViewById(R.id.osdToast)
 
-        // Start zoomed-out & faded so the video expands smoothly into fullscreen
-        playerView.scaleX = 0.70f
-        playerView.scaleY = 0.70f
-        playerView.alpha = 0f
+        // Start visibly at half screen (50%) on hardware SurfaceView, then slowly expand to fullscreen
+        prepareHalfScreenStart()
 
         val urlsJson = intent.getStringExtra(EXTRA_URLS) ?: "[]"
         val startIdx = intent.getIntExtra(EXTRA_INDEX, 0)
         initPlayer(urlsJson, startIdx)
 
         // Safety fallback so entry animation still runs cleanly even if buffering takes a moment
-        handler.postDelayed({ runFullscreenExpandAnim() }, 650L)
+        handler.postDelayed({ runFullscreenExpandAnim() }, 850L)
 
         MainActivity.onPhoneHostChangedListener = { newIp, newPort, forceReconnect ->
             runOnUiThread {
@@ -91,6 +103,97 @@ class VideoPlayerActivity : AppCompatActivity() {
                     reconnectToNewHost(newHost)
                 }
             }
+        }
+    }
+
+    private fun setPlayerBoundsFraction(fraction: Float) {
+        val rootW = videoRoot.width
+        val rootH = videoRoot.height
+        if (rootW <= 0 || rootH <= 0) return
+        val lp = (playerView.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        lp.gravity = Gravity.CENTER
+        if (fraction >= 0.999f) {
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+        } else {
+            lp.width = (rootW * fraction).toInt().coerceAtLeast(1)
+            lp.height = (rootH * fraction).toInt().coerceAtLeast(1)
+        }
+        playerView.layoutParams = lp
+    }
+
+    private fun prepareHalfScreenStart() {
+        hasPlayedEntryAnim = false
+        sizeAnimator?.cancel()
+        sizeAnimator = null
+        videoRoot.post {
+            if (!hasPlayedEntryAnim && !isClosing) {
+                setPlayerBoundsFraction(0.50f)
+            }
+        }
+    }
+
+    private fun runFullscreenExpandAnim() {
+        if (hasPlayedEntryAnim || isClosing) return
+        hasPlayedEntryAnim = true
+        videoRoot.post {
+            if (isClosing) return@post
+            val rootW = videoRoot.width
+            val rootH = videoRoot.height
+            if (rootW <= 0 || rootH <= 0) return@post
+
+            setPlayerBoundsFraction(0.50f)
+            sizeAnimator?.cancel()
+            sizeAnimator = ValueAnimator.ofFloat(0.50f, 1.0f).apply {
+                startDelay = 300L
+                duration = 1600L
+                interpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+                addUpdateListener { anim ->
+                    if (!isClosing) {
+                        setPlayerBoundsFraction(anim.animatedValue as Float)
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!isClosing) {
+                            setPlayerBoundsFraction(1.0f)
+                        }
+                    }
+                })
+                start()
+            }
+        }
+    }
+
+    private fun animateExitAndFinish() {
+        if (isClosing) return
+        isClosing = true
+        saveCurrentPosition(sync = true)
+        playerView.hideController()
+        player?.pause()
+        sizeAnimator?.cancel()
+
+        val rootW = videoRoot.width
+        val rootH = videoRoot.height
+        if (rootW <= 0 || rootH <= 0) {
+            finish()
+            return
+        }
+        sizeAnimator = ValueAnimator.ofFloat(1.0f, 0.50f).apply {
+            duration = 300L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                setPlayerBoundsFraction(anim.animatedValue as Float)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    finish()
+                    @Suppress("DEPRECATION")
+                    overridePendingTransition(0, 0)
+                }
+            })
+            start()
         }
     }
 
@@ -157,42 +260,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             "Wi-Fi switched • Reconnected"
         }
         showOsd(label, durationMs = 2600L)
-    }
-
-    private fun runFullscreenExpandAnim() {
-        if (hasPlayedEntryAnim || isClosing) return
-        hasPlayedEntryAnim = true
-        playerView.animate().cancel()
-        playerView.pivotX = playerView.width / 2f
-        playerView.pivotY = playerView.height / 2f
-        playerView.animate()
-            .scaleX(1.0f)
-            .scaleY(1.0f)
-            .alpha(1.0f)
-            .setDuration(900L)
-            .setInterpolator(PathInterpolator(0.16f, 1.0f, 0.3f, 1.0f))
-            .start()
-    }
-
-    private fun animateExitAndFinish() {
-        if (isClosing) return
-        isClosing = true
-        saveCurrentPosition(sync = true)
-        playerView.hideController()
-        player?.pause()
-        playerView.animate().cancel()
-        playerView.animate()
-            .scaleX(0.80f)
-            .scaleY(0.80f)
-            .alpha(0f)
-            .setDuration(320L)
-            .setInterpolator(DecelerateInterpolator())
-            .withEndAction {
-                finish()
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
-            }
-            .start()
     }
 
     private fun enableImmersiveFullscreen() {
@@ -360,6 +427,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                     lastTrackedIndex = newIdx
                     lastKnownGoodPosMs = 0L
                     updateLastPlayedVideo(videoUrls[newIdx])
+                    prepareHalfScreenStart()
+                    handler.postDelayed({ runFullscreenExpandAnim() }, 650L)
                     val saved = getSavedPosition(videoUrls[newIdx])
                     if (saved > 3_000L) {
                         pendingResumePosMs = saved
@@ -419,7 +488,6 @@ class VideoPlayerActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val exo = player
         if (event.action == KeyEvent.ACTION_DOWN && exo != null) {
-            // When user pressed Down/Menu to navigate Player Controls & Settings, let D-pad work natively!
             if (controllerNavMode) {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                     controllerNavMode = false
@@ -465,14 +533,6 @@ class VideoPlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     resizeIdx = (resizeIdx + 1) % resizeModes.size
                     playerView.resizeMode = resizeModes[resizeIdx].first
-                    playerView.scaleX = 0.93f
-                    playerView.scaleY = 0.93f
-                    playerView.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(320L)
-                        .setInterpolator(PathInterpolator(0.16f, 1.0f, 0.3f, 1.0f))
-                        .start()
                     showOsd(resizeModes[resizeIdx].second)
                     return true
                 }
@@ -502,6 +562,8 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         MainActivity.onPhoneHostChangedListener = null
+        sizeAnimator?.cancel()
+        sizeAnimator = null
         saveCurrentPosition(sync = true)
         handler.removeCallbacks(saveProgressRunnable)
         handler.removeCallbacks(hideToastRunnable)
