@@ -16,8 +16,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
@@ -53,6 +53,8 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var lastHostSwitchAtMs: Long = 0L
     private var controllerNavMode: Boolean = false
     private var hasPlayedEntryAnim: Boolean = false
+    private var hasRenderedFirstFrameForItem: Boolean = false
+    private var currentBoundsFraction: Float = 0.50f
     private var isClosing: Boolean = false
     private var sizeAnimator: ValueAnimator? = null
 
@@ -93,9 +95,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         val startIdx = intent.getIntExtra(EXTRA_INDEX, 0)
         initPlayer(urlsJson, startIdx)
 
-        // Safety fallback so entry animation still runs cleanly even if buffering takes a moment
-        handler.postDelayed({ runFullscreenExpandAnim() }, 850L)
-
         MainActivity.onPhoneHostChangedListener = { newIp, newPort, forceReconnect ->
             runOnUiThread {
                 val newHost = "$newIp:$newPort"
@@ -107,24 +106,26 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun setPlayerBoundsFraction(fraction: Float) {
+        currentBoundsFraction = fraction.coerceIn(0.50f, 1.0f)
         val rootW = videoRoot.width
         val rootH = videoRoot.height
         if (rootW <= 0 || rootH <= 0) return
         val lp = (playerView.layoutParams as? FrameLayout.LayoutParams)
             ?: FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         lp.gravity = Gravity.CENTER
-        if (fraction >= 0.999f) {
+        if (currentBoundsFraction >= 0.999f) {
             lp.width = ViewGroup.LayoutParams.MATCH_PARENT
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT
         } else {
-            lp.width = (rootW * fraction).toInt().coerceAtLeast(1)
-            lp.height = (rootH * fraction).toInt().coerceAtLeast(1)
+            lp.width = (rootW * currentBoundsFraction).toInt().coerceAtLeast(1)
+            lp.height = (rootH * currentBoundsFraction).toInt().coerceAtLeast(1)
         }
         playerView.layoutParams = lp
     }
 
     private fun prepareHalfScreenStart() {
         hasPlayedEntryAnim = false
+        hasRenderedFirstFrameForItem = false
         sizeAnimator?.cancel()
         sizeAnimator = null
         videoRoot.post {
@@ -132,6 +133,13 @@ class VideoPlayerActivity : AppCompatActivity() {
                 setPlayerBoundsFraction(0.50f)
             }
         }
+    }
+
+    private fun tryStartExpandAfterPlaybackBegins() {
+        val exo = player ?: return
+        if (hasPlayedEntryAnim || isClosing) return
+        if (!hasRenderedFirstFrameForItem || !exo.isPlaying) return
+        runFullscreenExpandAnim()
     }
 
     private fun runFullscreenExpandAnim() {
@@ -146,9 +154,9 @@ class VideoPlayerActivity : AppCompatActivity() {
             setPlayerBoundsFraction(0.50f)
             sizeAnimator?.cancel()
             sizeAnimator = ValueAnimator.ofFloat(0.50f, 1.0f).apply {
-                startDelay = 300L
-                duration = 1600L
-                interpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+                startDelay = 250L
+                duration = 10_000L
+                interpolator = AccelerateDecelerateInterpolator()
                 addUpdateListener { anim ->
                     if (!isClosing) {
                         setPlayerBoundsFraction(anim.animatedValue as Float)
@@ -176,12 +184,15 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         val rootW = videoRoot.width
         val rootH = videoRoot.height
-        if (rootW <= 0 || rootH <= 0) {
+        val startFrac = currentBoundsFraction.coerceIn(0.50f, 1.0f)
+        if (rootW <= 0 || rootH <= 0 || startFrac <= 0.52f) {
             finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
             return
         }
-        sizeAnimator = ValueAnimator.ofFloat(1.0f, 0.50f).apply {
-            duration = 300L
+        sizeAnimator = ValueAnimator.ofFloat(startFrac, 0.50f).apply {
+            duration = 280L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 setPlayerBoundsFraction(anim.animatedValue as Float)
@@ -412,7 +423,14 @@ class VideoPlayerActivity : AppCompatActivity() {
             }
 
             override fun onRenderedFirstFrame() {
-                runFullscreenExpandAnim()
+                hasRenderedFirstFrameForItem = true
+                tryStartExpandAfterPlaybackBegins()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    tryStartExpandAfterPlaybackBegins()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -428,7 +446,6 @@ class VideoPlayerActivity : AppCompatActivity() {
                     lastKnownGoodPosMs = 0L
                     updateLastPlayedVideo(videoUrls[newIdx])
                     prepareHalfScreenStart()
-                    handler.postDelayed({ runFullscreenExpandAnim() }, 650L)
                     val saved = getSavedPosition(videoUrls[newIdx])
                     if (saved > 3_000L) {
                         pendingResumePosMs = saved
