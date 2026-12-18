@@ -138,12 +138,16 @@ class MainActivity : AppCompatActivity() {
         enableImmersiveFullscreen()
         if (needsWebViewSyncOnResume && currentConnectedIp.isNotEmpty() && webView.visibility == View.VISIBLE) {
             needsWebViewSyncOnResume = false
+            needsGalleryRefreshOnResume = false
             val targetUrl = if (currentWebUrl.contains("/cast")) {
                 "http://$currentConnectedIp:$currentConnectedPort/cast"
             } else {
                 "http://$currentConnectedIp:$currentConnectedPort/"
             }
             openPhoneStorage(targetUrl, currentConnectedIp, currentConnectedPort)
+        } else if (needsGalleryRefreshOnResume && webView.visibility == View.VISIBLE) {
+            needsGalleryRefreshOnResume = false
+            webView.evaluateJavascript("if (window.refreshCurrentFolder) { window.refreshCurrentFolder(); }", null)
         }
     }
 
@@ -560,5 +564,8 @@ class MainActivity : AppCompatActivity() {
 
         @Volatile
         var onPhoneHostChangedListener: ((ip: String, port: Int, forceReconnect: Boolean) -> Unit)? = null
+
+        @Volatile
+        var needsGalleryRefreshOnResume: Boolean = false
     }
 }

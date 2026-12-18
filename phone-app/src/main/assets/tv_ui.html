@@ -109,6 +109,19 @@
   .vbtn { background: rgba(255, 255, 255, 0.14); color: #fff; border: 2px solid rgba(255,255,255,0.22); border-radius: 10px; padding: 9px 15px; font-size: 0.94rem; font-weight: 600; cursor: pointer; }
   .vbtn.primary { background: var(--vlc); color: #111; border-color: var(--vlc); font-weight: 800; padding: 9px 22px; }
   .vbtn.on { background: rgba(255,136,0,0.32); border-color: var(--vlc); color: #ffd199; }
+
+.del-modal { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.88); display: none; align-items: center; justify-content: center; z-index: 9999; }
+.del-modal.open { display: flex; }
+.del-box { background: #1e293b; border: 2px solid #ef4444; border-radius: 16px; padding: 28px 34px; max-width: 540px; width: 90%; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.7); }
+.del-title { font-size: 1.45rem; font-weight: 800; color: #f8fafc; margin-bottom: 10px; }
+.del-name { font-size: 1.05rem; color: #facc15; word-break: break-all; margin-bottom: 8px; font-weight: 700; }
+.del-sub { font-size: 0.95rem; color: #cbd5e1; margin-bottom: 22px; }
+.del-actions { display: flex; gap: 16px; justify-content: center; }
+.del-btn { padding: 12px 28px; border-radius: 10px; font-size: 1.05rem; font-weight: 700; cursor: pointer; border: 2px solid transparent; }
+.del-cancel { background: #334155; color: #f8fafc; }
+.del-confirm { background: #dc2626; color: #ffffff; }
+.del-btn:focus { outline: none; border-color: #facc15; transform: scale(1.06); box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.4); }
+.global-toast { position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.94); border: 2px solid #facc15; color: #facc15; padding: 12px 24px; border-radius: 12px; font-size: 1.1rem; font-weight: 800; z-index: 10000; display: none; }
 </style>
 </head>
 <body>
@@ -150,6 +163,7 @@
       <button class="btn" onclick="rotatePhoto()">Rotate 90&deg;</button>
       <button class="btn" id="slideBtn" onclick="toggleSlideshow()">Slideshow</button>
       <button class="btn" onclick="resetPhotoView()">Reset</button>
+      <button class="btn" id="deletePhotoBtn" style="border-color:#ef4444;color:#fca5a5;font-weight:700;" onclick="promptDeleteCurrentPhoto()">Delete</button>
       <button class="btn" id="closePhotoBtn" onclick="closePhotoViewer()">Close</button>
     </div>
   </div>
@@ -196,6 +210,20 @@
     </div>
   </div>
 </div>
+
+
+<div id="deleteConfirmModal" class="del-modal">
+  <div class="del-box">
+    <div class="del-title">Delete from Phone?</div>
+    <div id="delFileName" class="del-name"></div>
+    <div class="del-sub">This will permanently delete this file from your mobile phone.</div>
+    <div class="del-actions">
+      <button class="del-btn del-cancel" id="delCancelBtn" onclick="closeDeleteModal()">Cancel</button>
+      <button class="del-btn del-confirm" id="delConfirmBtn" onclick="confirmDeletePending()">Yes, Delete</button>
+    </div>
+  </div>
+</div>
+<div id="globalToast" class="global-toast"></div>
 
 <script>
 let currentPath = "", allItems = [], photoList = [], videoList = [];
@@ -516,6 +544,11 @@ function fmtTime(sec) {
 }
 
 document.addEventListener("keydown", e => {
+  const delOpen = document.getElementById("deleteConfirmModal").classList.contains("open");
+  if (delOpen) {
+    if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); closeDeleteModal(); }
+    return;
+  }
   const vlcOpen = document.getElementById("vlcPlayer").classList.contains("open");
   const photoOpen = document.getElementById("photoViewer").classList.contains("open");
   if (vlcOpen) {
@@ -535,6 +568,77 @@ document.addEventListener("keydown", e => {
     openFolder(currentPath.split("/").slice(0, -1).join("/"));
   }
 });
+
+
+let pendingDeleteItem = null;
+let globalToastTimer = null;
+
+function showGlobalToast(msg) {
+  const t = document.getElementById("globalToast");
+  if (!t) return;
+  t.textContent = msg;
+  t.style.display = "block";
+  if (globalToastTimer) clearTimeout(globalToastTimer);
+  globalToastTimer = setTimeout(() => { t.style.display = "none"; }, 2200);
+}
+
+function promptDeleteCurrentPhoto() {
+  if (photoIdx < 0 || photoIdx >= photoList.length) return;
+  if (slideTimer) toggleSlideshow();
+  pendingDeleteItem = photoList[photoIdx];
+  document.getElementById("delFileName").textContent = pendingDeleteItem.name || "";
+  document.getElementById("deleteConfirmModal").classList.add("open");
+  document.getElementById("delCancelBtn").focus();
+}
+
+function closeDeleteModal() {
+  pendingDeleteItem = null;
+  document.getElementById("deleteConfirmModal").classList.remove("open");
+  if (photoIdx >= 0 && document.getElementById("photoViewer").classList.contains("open")) {
+    const btn = document.getElementById("deletePhotoBtn");
+    if (btn) btn.focus();
+  }
+}
+
+async function confirmDeletePending() {
+  const item = pendingDeleteItem;
+  if (!item || !item.path) { closeDeleteModal(); return; }
+  const btn = document.getElementById("delConfirmBtn");
+  btn.disabled = true;
+  btn.textContent = "Deleting...";
+  try {
+    const res = await fetch("/api/delete?path=" + encodeURIComponent(item.path));
+    const data = await res.json();
+    if (data && data.ok) {
+      const deletedPath = item.path;
+      const oldIdx = photoIdx;
+      pendingDeleteItem = null;
+      document.getElementById("deleteConfirmModal").classList.remove("open");
+      allItems = allItems.filter(x => x.path !== deletedPath);
+      renderGrid(false);
+      showGlobalToast("Deleted from phone!");
+      if (photoList.length > 0) {
+        const nextIdx = Math.min(oldIdx, photoList.length - 1);
+        openPhoto(nextIdx);
+      } else {
+        closePhotoViewer();
+      }
+    } else {
+      showGlobalToast((data && data.error) ? data.error : "Delete failed");
+      closeDeleteModal();
+    }
+  } catch (e) {
+    showGlobalToast("Delete failed: connection error");
+    closeDeleteModal();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Yes, Delete";
+  }
+}
+
+window.refreshCurrentFolder = function() {
+  openFolder(currentPath);
+};
 
 function mediaUrl(p) { return "/media/" + p.split("/").map(encodeURIComponent).join("/"); }
 function thumbUrl(p) { return "/thumb/" + p.split("/").map(encodeURIComponent).join("/"); }

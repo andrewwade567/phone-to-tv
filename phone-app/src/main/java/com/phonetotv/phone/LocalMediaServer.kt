@@ -3,7 +3,9 @@ package com.phonetotv.phone
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.os.Environment
+import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -155,6 +157,7 @@ class LocalMediaServer(private val context: Context) {
                     path == "/screen.pcm" -> serveScreenPcm(out)
                     path == "/api/shortcuts" -> serveJson(out, buildShortcutsJson())
                     path == "/api/list" -> serveList(out, parseQueryParam(query, "path"))
+                    path == "/api/delete" -> serveDeleteMedia(out, parseQueryParam(query, "path"))
                     path.startsWith("/thumb/") -> serveThumb(out, path.removePrefix("/thumb/"))
                     path.startsWith("/media/") -> serveMedia(out, path.removePrefix("/media/"), headers["range"], method == "HEAD")
                     else -> sendText(out, 404, "Not Found")
@@ -164,6 +167,67 @@ class LocalMediaServer(private val context: Context) {
         }
     }
 
+
+    private fun serveDeleteMedia(out: OutputStream, rawRelPath: String) {
+        val cleanPath = rawRelPath.trim().trimStart('/')
+        if (cleanPath.isEmpty()) {
+            serveJson(out, JSONObject().put("ok", false).put("error", "Missing file path").toString())
+            return
+        }
+        try {
+            val target = File(rootDir, cleanPath).canonicalFile
+            val rootPrefix = rootDir.path + File.separator
+            if (!target.path.startsWith(rootPrefix) || !target.exists() || !target.isFile) {
+                serveJson(out, JSONObject().put("ok", false).put("error", "File not found").toString())
+                return
+            }
+            val ext = target.extension.lowercase(Locale.US)
+            if (ext !in IMAGE_EXTS && ext !in VIDEO_EXTS) {
+                serveJson(out, JSONObject().put("ok", false).put("error", "Only photos and videos can be deleted").toString())
+                return
+            }
+
+            val absPath = target.absolutePath
+            var deleted = target.delete()
+            if (!deleted && target.exists()) {
+                try {
+                    val rows = context.contentResolver.delete(
+                        MediaStore.Files.getContentUri("external"),
+                        "${MediaStore.MediaColumns.DATA}=?",
+                        arrayOf(absPath)
+                    )
+                    deleted = rows > 0 || !target.exists()
+                } catch (_: Exception) {
+                }
+            }
+
+            if (deleted || !target.exists()) {
+                try {
+                    context.contentResolver.delete(
+                        MediaStore.Files.getContentUri("external"),
+                        "${MediaStore.MediaColumns.DATA}=?",
+                        arrayOf(absPath)
+                    )
+                } catch (_: Exception) {
+                }
+                try {
+                    MediaScannerConnection.scanFile(context, arrayOf(absPath), null, null)
+                } catch (_: Exception) {
+                }
+                serveJson(out, JSONObject().put("ok", true).put("deleted", cleanPath).toString())
+            } else {
+                serveJson(
+                    out,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "Could not delete file. Grant All Storage Access on phone.")
+                        .toString()
+                )
+            }
+        } catch (e: Exception) {
+            serveJson(out, JSONObject().put("ok", false).put("error", e.message ?: "Delete failed").toString())
+        }
+    }
 
     private fun servePing(out: OutputStream) {
         val json = JSONObject()
