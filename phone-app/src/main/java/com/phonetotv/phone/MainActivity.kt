@@ -36,12 +36,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var autoWifiCheck: CheckBox
     private lateinit var mutePhoneCheck: CheckBox
     private lateinit var hdQualityCheck: CheckBox
+    private lateinit var liveCameraBtn: AppCompatButton
     private lateinit var remoteSwipeBtn: AppCompatButton
     private lateinit var batteryOptBtn: AppCompatButton
     private lateinit var permissionBtn: AppCompatButton
 
     private val serverPrefs by lazy {
         getSharedPreferences(MediaServerService.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startActivity(Intent(this, LiveCameraActivity::class.java))
+        } else {
+            Toast.makeText(this, "Camera permission denied.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -91,6 +102,7 @@ class MainActivity : AppCompatActivity() {
         autoWifiCheck = findViewById(R.id.autoWifiCheck)
         mutePhoneCheck = findViewById(R.id.mutePhoneCheck)
         hdQualityCheck = findViewById(R.id.hdQualityCheck)
+        liveCameraBtn = findViewById(R.id.liveCameraBtn)
         remoteSwipeBtn = findViewById(R.id.remoteSwipeBtn)
         batteryOptBtn = findViewById(R.id.batteryOptBtn)
         permissionBtn = findViewById(R.id.permissionBtn)
@@ -175,6 +187,14 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     launchMediaProjectionPrompt()
                 }
+            }
+        }
+
+        liveCameraBtn.setOnClickListener {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startActivity(Intent(this, LiveCameraActivity::class.java))
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
         }
 

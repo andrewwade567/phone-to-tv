@@ -71,7 +71,7 @@ class LocalMediaServer(private val context: Context) {
                                 lastBroadcastIp = ip
                             }
                             val sock = udpSocket ?: continue
-                            val castFlag = if (ScreenCastHolder.isCasting) "1" else "0"
+                            val castFlag = when { CameraStreamHolder.isCameraStreaming -> "2"; ScreenCastHolder.isCasting -> "1"; else -> "0" }
                             val payload = "PHONETOTV:$ip:$PORT:$castFlag".toByteArray(Charsets.UTF_8)
                             val targets = LinkedHashSet<InetAddress>()
                             try { targets.add(InetAddress.getByName("255.255.255.255")) } catch (_: Exception) {}
@@ -148,6 +148,9 @@ class LocalMediaServer(private val context: Context) {
                 when {
                     path == "/" || path == "/index.html" -> serveHtml(out)
                     path == "/cast" -> serveCastHtml(out)
+                    path == "/camera" -> serveCameraHtml(out)
+                    path == "/camera.mjpeg" -> { s.sendBufferSize = 160 * 1024; serveCameraMjpeg(BufferedOutputStream(s.getOutputStream(), 64 * 1024)) }
+                    path == "/api/camera/status" -> serveCameraStatus(out)
                     path == "/api/ping" -> servePing(out)
                     path == "/api/cast/status" -> serveCastStatus(out)
                     path == "/api/remote" -> serveRemoteAction(out, parseQueryParam(query, "action"))
@@ -234,6 +237,7 @@ class LocalMediaServer(private val context: Context) {
             .put("app", "phone-to-tv")
             .put("port", PORT)
             .put("casting", ScreenCastHolder.isCasting)
+            .put("camera", CameraStreamHolder.isCameraStreaming)
             .toString()
         serveJson(out, json)
     }
@@ -247,6 +251,128 @@ class LocalMediaServer(private val context: Context) {
             .put("action", action)
             .toString()
         serveJson(out, json)
+    }
+
+    private fun serveCameraStatus(out: OutputStream) {
+        val json = JSONObject()
+            .put("active", CameraStreamHolder.isCameraStreaming)
+            .put("hasFrame", CameraStreamHolder.latestJpeg != null)
+            .put("front", CameraStreamHolder.isFrontCamera)
+            .put("seq", CameraStreamHolder.frameSeq)
+            .toString()
+        serveJson(out, json)
+    }
+
+    private fun serveCameraMjpeg(out: OutputStream) {
+        val boundary = "phonetotvcam"
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: multipart/x-mixed-replace; boundary=$boundary\r\n")
+            append("Cache-Control: no-store, no-cache\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
+        out.write(header)
+        out.flush()
+
+        var lastSeq = -1L
+        while (running && CameraStreamHolder.isCameraStreaming) {
+            val pair = CameraStreamHolder.awaitNextFrame(lastSeq, 1000L) ?: continue
+            val (seq, jpg) = pair
+            if (seq == lastSeq) continue
+            lastSeq = seq
+            val partHead = ("--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.size}\r\n\r\n").toByteArray(Charsets.UTF_8)
+            out.write(partHead)
+            out.write(jpg)
+            out.write("\r\n".toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+    }
+
+    private fun serveCameraHtml(out: OutputStream) {
+        val html = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Camera - Phone to TV</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100vw; height: 100vh; background: #000; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; }
+  #stage { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; position: relative; }
+  #camImg { width: 100vw; height: 100vh; object-fit: contain; transition: transform 0.2s ease; }
+  #camImg.fill { object-fit: cover; }
+  #badge { position: fixed; top: 18px; left: 22px; background: rgba(15,23,42,0.75); border: 1px solid #ef4444; color: #f8fafc; padding: 7px 14px; border-radius: 999px; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; display: inline-block; }
+  #hint { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.78); color: #e2e8f0; padding: 8px 18px; border-radius: 10px; font-size: 14px; font-weight: 600; transition: opacity 0.4s; }
+  #waitBox { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #0b1120; text-align: center; padding: 24px; }
+  #waitBox.hidden { display: none; }
+</style></head>
+<body>
+<div id="stage"><img id="camImg" src="" alt="Live Camera"></div>
+<div id="badge"><span class="dot"></span>LIVE CAMERA</div>
+<div id="hint">OK: Full Screen Fit / Fill  •  Up: Rotate 90&deg;  •  Back: Gallery</div>
+<div id="waitBox">
+  <h2 style="font-size:28px;color:#34d399;margin-bottom:10px;">Waiting for Mobile Live Camera...</h2>
+  <p style="font-size:17px;color:#94a3b8;">Open <b>Phone Media Server</b> on your phone and tap <b>Live Camera to TV</b>.</p>
+</div>
+<script>
+  const img = document.getElementById('camImg');
+  const waitBox = document.getElementById('waitBox');
+  const hint = document.getElementById('hint');
+  let fillMode = false, rot = 0, streaming = false, hintTimer = null;
+
+  function flashHint(msg) {
+    hint.textContent = msg;
+    hint.style.opacity = '1';
+    if (hintTimer) clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => { hint.style.opacity = '0'; }, 3500);
+  }
+  flashHint('OK: Full Screen Fit / Fill  •  Up: Rotate 90\u00b0  •  Back: Gallery');
+
+  function startStream() {
+    if (streaming) return;
+    streaming = true;
+    waitBox.classList.add('hidden');
+    img.src = '/camera.mjpeg?t=' + Date.now();
+  }
+
+  function stopStream() {
+    streaming = false;
+    img.src = '';
+    waitBox.classList.remove('hidden');
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch('/api/camera/status');
+      const d = await r.json();
+      if (d && d.active) startStream();
+      else stopStream();
+    } catch (e) {}
+  }
+  poll();
+  setInterval(poll, 1200);
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fillMode = !fillMode;
+      img.classList.toggle('fill', fillMode);
+      flashHint(fillMode ? 'Screen: Full Fill' : 'Screen: Fit');
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      rot = (rot + 90) % 360;
+      img.style.transform = 'rotate(' + rot + 'deg)';
+      flashHint('Rotated: ' + rot + '\u00b0');
+    } else if (e.key === 'Escape' || e.key === 'Backspace') {
+      e.preventDefault();
+      window.location.href = '/';
+    }
+  });
+</script>
+</body></html>"""
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        out.write(headers.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
     }
 
     private fun serveCastStatus(out: OutputStream) {

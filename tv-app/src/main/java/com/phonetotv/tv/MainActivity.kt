@@ -35,7 +35,11 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -129,6 +133,13 @@ class MainActivity : AppCompatActivity() {
         googlePhotosBtn.setOnClickListener { openPhoneScreenCast() }
         ipInput.requestFocus()
 
+        triggerFastDiscoveryCallback = {
+            runOnUiThread {
+                pendingWifiReconnect = true
+                restartUdpListener()
+                startSubnetPingFallback()
+            }
+        }
         registerWifiWatcher()
         startAutoDiscoveryAndConnect()
     }
@@ -175,8 +186,13 @@ class MainActivity : AppCompatActivity() {
             autoStatusText.text = "Wi-Fi switched • Searching for your phone..."
             autoStatusText.visibility = View.VISIBLE
         }
-        // Rebind UDP socket cleanly to the new Wi-Fi interface
+        // Rebind UDP socket cleanly to the new Wi-Fi interface + fallback subnet scan
         restartUdpListener()
+        mainHandler.postDelayed({
+            if (pendingWifiReconnect || webView.visibility != View.VISIBLE) {
+                startSubnetPingFallback()
+            }
+        }, 2000L)
     }
 
     private fun startAutoDiscoveryAndConnect() {
@@ -191,10 +207,12 @@ class MainActivity : AppCompatActivity() {
                 val baseUrl = if (lastIp.contains(":")) "http://$lastIp" else "http://$lastIp:8080"
                 val pingRes = pingPhoneServer(baseUrl)
                 if (pingRes != null && allowAutoConnect && webView.visibility != View.VISIBLE) {
+                    val isCamera = pingRes.optBoolean("camera", false)
                     val isCasting = pingRes.optBoolean("casting", false)
+                    val mode = when { isCamera -> 2; isCasting -> 1; else -> 0 }
                     runOnUiThread {
                         if (allowAutoConnect && webView.visibility != View.VISIBLE) {
-                            autoConnectFoundPhone(lastIp, 8080, isCasting)
+                            autoConnectFoundPhone(lastIp, 8080, mode)
                         }
                     }
                 }
@@ -203,6 +221,13 @@ class MainActivity : AppCompatActivity() {
 
         // 2. Live UDP Auto-Discovery listener (finds phone even if IP or Wi-Fi changes!)
         startUdpListenerLoop()
+
+        // 3. Fallback fast subnet ping scan if router/hotspot blocks UDP broadcast
+        mainHandler.postDelayed({
+            if (allowAutoConnect && webView.visibility != View.VISIBLE) {
+                startSubnetPingFallback()
+            }
+        }, 2500L)
     }
 
     private fun restartUdpListener() {
@@ -237,10 +262,10 @@ class MainActivity : AppCompatActivity() {
                                 if (parts.size >= 3) {
                                     val foundIp = parts[1].trim()
                                     val foundPort = parts[2].trim().toIntOrNull() ?: 8080
-                                    val isCasting = parts.getOrNull(3) == "1"
+                                    val mode = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
                                     if (foundIp.isNotEmpty()) {
                                         runOnUiThread {
-                                            handleDiscoveredPhone(foundIp, foundPort, isCasting)
+                                            handleDiscoveredPhone(foundIp, foundPort, mode)
                                         }
                                     }
                                 }
@@ -261,7 +286,69 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleDiscoveredPhone(foundIp: String, foundPort: Int, isCasting: Boolean) {
+    private val subnetScanning = AtomicBoolean(false)
+
+    private fun getLocalTvWifiIp(): String {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                            return ip
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return ""
+    }
+
+    private fun startSubnetPingFallback() {
+        if (!subnetScanning.compareAndSet(false, true)) return
+        Thread {
+            val pool = Executors.newFixedThreadPool(24)
+            try {
+                val myIp = getLocalTvWifiIp()
+                val lastDot = myIp.lastIndexOf('.')
+                if (lastDot <= 0) return@Thread
+                val prefix = myIp.substring(0, lastDot + 1)
+                val found = AtomicBoolean(false)
+                for (i in 1..254) {
+                    val candidate = "$prefix$i"
+                    if (candidate == myIp) continue
+                    pool.execute {
+                        if (found.get()) return@execute
+                        val res = pingPhoneServer("http://$candidate:8080", timeoutMs = 420)
+                        if (res != null && found.compareAndSet(false, true)) {
+                            val mode = when {
+                                res.optBoolean("camera", false) -> 2
+                                res.optBoolean("casting", false) -> 1
+                                else -> 0
+                            }
+                            runOnUiThread {
+                                handleDiscoveredPhone(candidate, 8080, mode)
+                            }
+                        }
+                    }
+                }
+                pool.shutdown()
+                pool.awaitTermination(3500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+            } finally {
+                try { pool.shutdownNow() } catch (_: Exception) {}
+                subnetScanning.set(false)
+            }
+        }.start()
+    }
+
+    private fun handleDiscoveredPhone(foundIp: String, foundPort: Int, mode: Int) {
         if (ipInput.text.toString().trim() != foundIp) {
             ipInput.setText(foundIp)
         }
@@ -285,16 +372,29 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Case 2: WebView is currently open (photo viewer, gallery, or Google Photos cast)
+        // Case 2: WebView is currently open (photo viewer, gallery, cast, or live camera)
         if (webView.visibility == View.VISIBLE) {
+            // Auto-open Live Camera on TV if phone just started Live Camera!
+            if (mode == 2 && !currentWebUrl.contains("/camera") && (now - lastReconnectAtMs > 2000L)) {
+                lastReconnectAtMs = now
+                pendingWifiReconnect = false
+                currentConnectedIp = foundIp
+                currentConnectedPort = foundPort
+                openPhoneStorage("http://$foundIp:$foundPort/camera", foundIp, foundPort)
+                return
+            }
+
             if (shouldSwitch && (now - lastReconnectAtMs > 2500L)) {
                 lastReconnectAtMs = now
                 pendingWifiReconnect = false
                 currentConnectedIp = foundIp
                 currentConnectedPort = foundPort
-                val wasCast = currentWebUrl.contains("/cast") || isCasting
                 val baseUrl = "http://$foundIp:$foundPort"
-                val targetUrl = if (wasCast) "$baseUrl/cast" else "$baseUrl/?autoResume=1"
+                val targetUrl = when {
+                    mode == 2 || currentWebUrl.contains("/camera") -> "$baseUrl/camera"
+                    mode == 1 || currentWebUrl.contains("/cast") -> "$baseUrl/cast"
+                    else -> "$baseUrl/?autoResume=1"
+                }
                 openPhoneStorage(targetUrl, foundIp, foundPort)
                 Toast.makeText(
                     this,
@@ -309,17 +409,17 @@ class MainActivity : AppCompatActivity() {
         if (allowAutoConnect || pendingWifiReconnect) {
             pendingWifiReconnect = false
             lastReconnectAtMs = now
-            autoConnectFoundPhone(foundIp, foundPort, isCasting)
+            autoConnectFoundPhone(foundIp, foundPort, mode)
         } else {
             autoStatusText.text = "Phone Ready on Wi-Fi ($foundIp) — Click Connect or Cast"
         }
     }
 
-    private fun pingPhoneServer(baseUrl: String): JSONObject? {
+    private fun pingPhoneServer(baseUrl: String, timeoutMs: Int = 700): JSONObject? {
         return try {
             val conn = (URL("$baseUrl/api/ping").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 700
-                readTimeout = 700
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 requestMethod = "GET"
             }
             if (conn.responseCode == 200) {
@@ -332,14 +432,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun autoConnectFoundPhone(ip: String, port: Int, isCasting: Boolean) {
+    private fun autoConnectFoundPhone(ip: String, port: Int, mode: Int) {
         allowAutoConnect = false
         val hostOnly = ip.substringBefore(":")
         val resolvedPort = if (ip.contains(":")) ip.substringAfter(":").toIntOrNull() ?: port else port
         ipInput.setText(hostOnly)
         saveRecentIp(hostOnly)
         val baseUrl = "http://$hostOnly:$resolvedPort"
-        val targetUrl = if (isCasting) "$baseUrl/cast" else "$baseUrl/?autoResume=1"
+        val targetUrl = when (mode) {
+            2 -> "$baseUrl/camera"
+            1 -> "$baseUrl/cast"
+            else -> "$baseUrl/?autoResume=1"
+        }
         autoStatusText.text = "Connected to $hostOnly!"
         openPhoneStorage(targetUrl, hostOnly, resolvedPort)
     }
@@ -548,6 +652,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        triggerFastDiscoveryCallback = null
         mainHandler.removeCallbacksAndMessages(null)
         if (wifiCallbackRegistered) {
             try { connectivityManager?.unregisterNetworkCallback(wifiCallback) } catch (_: Exception) {}
@@ -567,5 +672,8 @@ class MainActivity : AppCompatActivity() {
 
         @Volatile
         var needsGalleryRefreshOnResume: Boolean = false
+
+        @Volatile
+        var triggerFastDiscoveryCallback: (() -> Unit)? = null
     }
 }

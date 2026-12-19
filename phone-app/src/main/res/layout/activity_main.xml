@@ -122,6 +122,19 @@
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
 
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/liveCameraBtn"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/btn_outline"
+                android:text="Live Camera to TV (Front / Back)"
+                android:textAllCaps="false"
+                android:textColor="@color/green_on"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
             <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/remoteSwipeBtn"
                 android:layout_width="match_parent"

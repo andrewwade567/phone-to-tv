@@ -22,9 +22,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.AppCompatButton
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,10 +35,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
 
 @OptIn(UnstableApi::class)
@@ -49,7 +43,6 @@ class VideoPlayerActivity : AppCompatActivity() {
     private lateinit var videoRoot: FrameLayout
     private lateinit var playerView: PlayerView
     private lateinit var osdToast: TextView
-    private lateinit var deleteVideoBtn: AppCompatButton
     private lateinit var seekOverlayLeft: LinearLayout
     private lateinit var seekOverlayRight: LinearLayout
     private lateinit var seekLeftArrow1: TextView
@@ -58,7 +51,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private lateinit var seekRightArrow1: TextView
     private lateinit var seekRightArrow2: TextView
     private lateinit var seekRightText: TextView
-    private var videoNames: MutableList<String> = mutableListOf()
+
     private var player: ExoPlayer? = null
     private var videoUrls: MutableList<String> = mutableListOf()
     private var lastTrackedIndex: Int = 0
@@ -106,7 +99,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         videoRoot = findViewById(R.id.videoRoot)
         playerView = findViewById(R.id.playerView)
         osdToast = findViewById(R.id.osdToast)
-        deleteVideoBtn = findViewById(R.id.deleteVideoBtn)
         seekOverlayLeft = findViewById(R.id.seekOverlayLeft)
         seekOverlayRight = findViewById(R.id.seekOverlayRight)
         seekLeftArrow1 = findViewById(R.id.seekLeftArrow1)
@@ -116,18 +108,11 @@ class VideoPlayerActivity : AppCompatActivity() {
         seekRightArrow2 = findViewById(R.id.seekRightArrow2)
         seekRightText = findViewById(R.id.seekRightText)
 
-        setupDeleteVideoButton()
-
-        // Start visibly at half screen (50%) on hardware SurfaceView, then slowly expand to fullscreen
+        // Start visibly at half screen (50%) on hardware SurfaceView, expand over 10s once video actually starts playing
         prepareHalfScreenStart()
 
         val urlsJson = intent.getStringExtra(EXTRA_URLS) ?: "[]"
-        val namesJson = intent.getStringExtra(EXTRA_NAMES) ?: "[]"
         val startIdx = intent.getIntExtra(EXTRA_INDEX, 0)
-        try {
-            val nArr = JSONArray(namesJson)
-            for (i in 0 until nArr.length()) videoNames.add(nArr.getString(i))
-        } catch (_: Exception) {}
         initPlayer(urlsJson, startIdx)
 
         MainActivity.onPhoneHostChangedListener = { newIp, newPort, forceReconnect ->
@@ -227,7 +212,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             return
         }
         sizeAnimator = ValueAnimator.ofFloat(startFrac, 0.50f).apply {
-            duration = 280L
+            duration = 260L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 setPlayerBoundsFraction(anim.animatedValue as Float)
@@ -331,7 +316,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                     .putString("last_media_folder", folder)
                     .putString("last_media_type", "video")
                     .putString("last_media_path", rel)
-                    .apply()
+                    .commit()
             }
         } catch (_: Exception) {
         }
@@ -355,7 +340,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         val dur = exo.duration
         val key = resumeKeyFor(videoUrls[idx])
 
-        // Only clear if actually near the end; NEVER overwrite a saved position with 0 during startup/buffering
         if (dur > 10_000L && pos >= dur - 5_000L) {
             lastKnownGoodPosMs = 0L
             val ed = resumePrefs.edit().remove(key)
@@ -365,136 +349,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             val ed = resumePrefs.edit().putLong(key, pos)
             if (sync) ed.commit() else ed.apply()
         }
-    }
-
-    private fun setupDeleteVideoButton() {
-        val applyStyle: (Boolean) -> Unit = { focused ->
-            val bg = GradientDrawable().apply {
-                cornerRadius = 16f
-                setColor(if (focused) Color.parseColor("#DC2626") else Color.parseColor("#CC991B1B"))
-                if (focused) setStroke(5, Color.parseColor("#FACC15"))
-                else setStroke(2, Color.parseColor("#FCA5A5"))
-            }
-            deleteVideoBtn.background = bg
-        }
-        applyStyle(false)
-        deleteVideoBtn.setOnFocusChangeListener { v, hasFocus ->
-            applyStyle(hasFocus)
-            v.animate()
-                .scaleX(if (hasFocus) 1.08f else 1.0f)
-                .scaleY(if (hasFocus) 1.08f else 1.0f)
-                .setDuration(100)
-                .start()
-        }
-        deleteVideoBtn.setOnClickListener {
-            confirmDeleteCurrentVideo()
-        }
-    }
-
-    private fun confirmDeleteCurrentVideo() {
-        val exo = player ?: return
-        val idx = exo.currentMediaItemIndex
-        if (idx !in videoUrls.indices) return
-        val targetUrl = videoUrls[idx]
-        val rawPath = try { Uri.parse(targetUrl).path ?: "" } catch (_: Exception) { "" }
-        if (!rawPath.startsWith("/media/")) {
-            showOsd("Cannot delete this item")
-            return
-        }
-        val relPath = rawPath.removePrefix("/media/")
-        val fileName = videoNames.getOrNull(idx) ?: relPath.substringAfterLast("/")
-
-        exo.pause()
-        playerView.controllerShowTimeoutMs = 0
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Delete Video from Phone?")
-            .setMessage("$fileName\n\nThis will permanently delete this video from your mobile phone.")
-            .setNegativeButton("Cancel") { d, _ ->
-                d.dismiss()
-                playerView.controllerShowTimeoutMs = 6000
-                playerView.showController()
-            }
-            .setPositiveButton("Yes, Delete") { d, _ ->
-                d.dismiss()
-                executeDeleteVideo(idx, targetUrl, relPath)
-            }
-            .setOnCancelListener {
-                playerView.controllerShowTimeoutMs = 6000
-            }
-            .create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
-    }
-
-    private fun executeDeleteVideo(idx: Int, targetUrl: String, relPath: String) {
-        val exo = player ?: return
-        val host = extractHostPort(targetUrl).ifEmpty { currentVideoHost }
-        if (host.isEmpty()) {
-            showOsd("Phone server not connected")
-            return
-        }
-        // Release active HTTP stream to the file before deleting on phone
-        exo.stop()
-        showOsd("Deleting from phone...", durationMs = 3000L)
-
-        Thread {
-            var ok = false
-            var errMsg = "Delete failed"
-            try {
-                val encoded = URLEncoder.encode(relPath, "UTF-8")
-                val conn = (URL("http://$host/api/delete?path=$encoded").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 4000
-                    readTimeout = 4000
-                }
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    ok = json.optBoolean("ok", false)
-                    if (!ok) errMsg = json.optString("error", errMsg)
-                }
-            } catch (e: Exception) {
-                errMsg = e.message ?: "Connection error"
-            }
-
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (ok) {
-                    clearSavedPosition(targetUrl)
-                    MainActivity.needsGalleryRefreshOnResume = true
-                    if (idx in videoUrls.indices) videoUrls.removeAt(idx)
-                    if (idx in videoNames.indices) videoNames.removeAt(idx)
-                    controllerNavMode = false
-                    deleteVideoBtn.visibility = View.GONE
-                    showOsd("Deleted from phone!", durationMs = 2200L)
-
-                    if (videoUrls.isEmpty()) {
-                        appPrefs.edit().remove("last_media_path").apply()
-                        finish()
-                    } else {
-                        val nextIdx = idx.coerceAtMost(videoUrls.lastIndex)
-                        lastTrackedIndex = nextIdx
-                        lastKnownGoodPosMs = 0L
-                        updateLastPlayedVideo(videoUrls[nextIdx])
-                        val items = videoUrls.map { MediaItem.fromUri(it) }
-                        val saved = getSavedPosition(videoUrls[nextIdx])
-                        pendingResumePosMs = saved
-                        prepareHalfScreenStart()
-                        exo.setMediaItems(items, nextIdx, saved)
-                        exo.prepare()
-                        exo.playWhenReady = true
-                        playerView.controllerShowTimeoutMs = 2500
-                        playerView.hideController()
-                    }
-                } else {
-                    showOsd(errMsg, durationMs = 2600L)
-                    // Restore playback of the same item since delete did not succeed
-                    exo.prepare()
-                    playerView.controllerShowTimeoutMs = 6000
-                }
-            }
-        }.start()
     }
 
     private fun setupControllerFocusHighlights() {
@@ -509,7 +363,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         for (id in ids) {
             val btn = playerView.findViewById<View>(id) ?: continue
             btn.isFocusable = true
-            btn.nextFocusUpId = R.id.deleteVideoBtn
             btn.setOnFocusChangeListener { v, hasFocus ->
                 if (hasFocus) {
                     val bg = GradientDrawable().apply {
@@ -529,8 +382,6 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun openControlsAndFocusSettings() {
         controllerNavMode = true
-        deleteVideoBtn.visibility = View.VISIBLE
-        deleteVideoBtn.nextFocusDownId = androidx.media3.ui.R.id.exo_settings
         playerView.controllerShowTimeoutMs = 6000
         playerView.showController()
         playerView.post {
@@ -541,7 +392,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 settingsBtn.requestFocus()
             }
         }
-        showOsd("Controls Open • OK: Settings | Up: Delete Video", durationMs = 2400L)
+        showOsd("Controls Open • OK: Settings (Back to hide)", durationMs = 2000L)
     }
 
     private fun initPlayer(urlsJson: String, startIdx: Int) {
@@ -604,7 +455,8 @@ class VideoPlayerActivity : AppCompatActivity() {
             override fun onPlayerError(error: PlaybackException) {
                 saveCurrentPosition(sync = true)
                 waitingForReconnect = true
-                showOsd("Wi-Fi changed • Waiting for phone to reconnect...", durationMs = 10_000L)
+                showOsd("Wi-Fi changed • Reconnecting automatically...", durationMs = 10_000L)
+                MainActivity.triggerFastDiscoveryCallback?.invoke()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -628,6 +480,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         if (items.isNotEmpty()) {
             val safeIdx = startIdx.coerceIn(0, items.lastIndex)
             lastTrackedIndex = safeIdx
+            updateLastPlayedVideo(videoUrls[safeIdx])
             val savedPos = getSavedPosition(videoUrls[safeIdx])
             pendingResumePosMs = savedPos
             lastKnownGoodPosMs = savedPos
@@ -640,16 +493,17 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
 
         playerView.player = exo
+        playerView.controllerAutoShow = false
+        playerView.controllerHideOnTouch = true
         playerView.controllerShowTimeoutMs = 2500
+        playerView.hideController()
         playerView.resizeMode = resizeModes[resizeIdx].first
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
             if (visibility != View.VISIBLE) {
                 controllerNavMode = false
-                deleteVideoBtn.visibility = View.GONE
                 playerView.controllerShowTimeoutMs = 2500
             } else {
                 setupControllerFocusHighlights()
-                if (controllerNavMode) deleteVideoBtn.visibility = View.VISIBLE
             }
         })
         player = exo
@@ -657,6 +511,9 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun showSeekPill(isForward: Boolean, targetMs: Long) {
+        if (!controllerNavMode) {
+            playerView.hideController()
+        }
         val pill = if (isForward) seekOverlayRight else seekOverlayLeft
         val otherPill = if (isForward) seekOverlayLeft else seekOverlayRight
         val label = if (isForward) seekRightText else seekLeftText
@@ -685,7 +542,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             .setInterpolator(DecelerateInterpolator())
             .start()
 
-        // Sequential double-chevron ripple animation (▶ ▶ or ◀ ◀)
         firstArrow.animate().cancel()
         secondArrow.animate().cancel()
         firstArrow.alpha = 0.35f
@@ -721,8 +577,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         osdToast.text = msg
         osdToast.visibility = View.VISIBLE
         handler.removeCallbacks(hideToastRunnable)
-        handler.removeCallbacks(hideLeftSeekRunnable)
-        handler.removeCallbacks(hideRightSeekRunnable)
         handler.postDelayed(hideToastRunnable, durationMs)
     }
 
@@ -736,37 +590,46 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val exo = player
-        if (event.action == KeyEvent.ACTION_DOWN && exo != null) {
-            if (controllerNavMode) {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    controllerNavMode = false
-                    deleteVideoBtn.visibility = View.GONE
-                    playerView.hideController()
-                    return true
-                }
-                return super.dispatchKeyEvent(event)
-            }
+        val exo = player ?: return super.dispatchKeyEvent(event)
 
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+        // When user explicitly opened Controls bar via Down/Menu, let ExoPlayer handle D-pad natively
+        if (controllerNavMode) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    controllerNavMode = false
+                    playerView.hideController()
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        // During normal video playback, consume BOTH ACTION_DOWN and ACTION_UP for our remote keys
+        // so PlayerView NEVER auto-pops the bottom progress bar on key-up!
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
                     val dur = exo.duration.coerceAtLeast(0L)
                     val target = if (dur > 0) (exo.currentPosition + 10_000L).coerceAtMost(dur) else exo.currentPosition + 10_000L
                     exo.seekTo(target)
                     lastKnownGoodPosMs = target
                     saveCurrentPosition(sync = true)
                     showSeekPill(isForward = true, targetMs = target)
-                    return true
                 }
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
                     val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
                     exo.seekTo(target)
                     lastKnownGoodPosMs = target
                     saveCurrentPosition(sync = true)
                     showSeekPill(isForward = false, targetMs = target)
-                    return true
                 }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
                     if (exo.isPlaying) {
                         exo.pause()
                         saveCurrentPosition(sync = true)
@@ -775,23 +638,28 @@ class VideoPlayerActivity : AppCompatActivity() {
                         exo.play()
                         showOsd("Playing")
                     }
-                    playerView.showController()
-                    return true
                 }
-                KeyEvent.KEYCODE_DPAD_UP -> {
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
                     resizeIdx = (resizeIdx + 1) % resizeModes.size
                     playerView.resizeMode = resizeModes[resizeIdx].first
                     showOsd(resizeModes[resizeIdx].second)
-                    return true
                 }
-                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
                     openControlsAndFocusSettings()
-                    return true
                 }
-                KeyEvent.KEYCODE_BACK -> {
+                return true
+            }
+            KeyEvent.KEYCODE_BACK -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
                     animateExitAndFinish()
-                    return true
                 }
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
@@ -815,6 +683,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         saveCurrentPosition(sync = true)
         handler.removeCallbacks(saveProgressRunnable)
         handler.removeCallbacks(hideToastRunnable)
+        handler.removeCallbacks(hideLeftSeekRunnable)
+        handler.removeCallbacks(hideRightSeekRunnable)
         player?.release()
         player = null
         super.onDestroy()
