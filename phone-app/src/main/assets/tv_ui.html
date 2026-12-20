@@ -123,9 +123,6 @@
 .del-btn:focus { outline: none; border-color: #facc15; transform: scale(1.06); box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.4); }
 .global-toast { position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.94); border: 2px solid #facc15; color: #facc15; padding: 12px 24px; border-radius: 12px; font-size: 1.1rem; font-weight: 800; z-index: 10000; display: none; }
 
-.btn.del-mode-on { background: #dc2626 !important; border-color: #facc15 !important; color: #ffffff !important; font-weight: 800; }
-.card.del-card { border-color: #ef4444 !important; box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.45); }
-.del-pill { position: absolute; top: 8px; left: 8px; background: #dc2626; color: #fff; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 6px; letter-spacing: 0.4px; }
 </style>
 </head>
 <body>
@@ -141,7 +138,6 @@
     <button class="btn" data-filter="video" onclick="setFilter('video')">Videos</button>
     <button class="btn" style="border-color:#34d399;color:#34d399;font-weight:700;" onclick="window.location.href='/cast'">Google Photos Cast</button>
     <button class="btn" style="border-color:#38bdf8;color:#38bdf8;font-weight:700;" onclick="window.location.href='/camera'">Live Camera</button>
-    <button class="btn" id="deleteModeBtn" style="border-color:#ef4444;color:#fca5a5;font-weight:700;" onclick="toggleDeleteMode()">Delete Mode</button>
     <select id="sortSelect" onchange="renderGrid(false)">
       <option value="newest">Newest First</option>
       <option value="name">Name (A-Z)</option>
@@ -224,8 +220,8 @@
     <div id="delFileName" class="del-name"></div>
     <div class="del-sub">This will permanently delete this file from your mobile phone.</div>
     <div class="del-actions">
-      <button class="del-btn del-cancel" id="delCancelBtn" onclick="closeDeleteModal()">Cancel</button>
       <button class="del-btn del-confirm" id="delConfirmBtn" onclick="confirmDeletePending()">Yes, Delete</button>
+      <button class="del-btn del-cancel" id="delCancelBtn" onclick="closeDeleteModal()">Cancel</button>
     </div>
   </div>
 </div>
@@ -234,7 +230,6 @@
 <script>
 let currentPath = "", allItems = [], photoList = [], videoList = [];
 let currentFilter = "all";
-let deleteMode = false;
 let photoIdx = -1, photoZoom = 1, photoRot = 0, slideTimer = null;
 let videoIdx = -1, hudTimer = null, toastTimer = null;
 const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -249,26 +244,20 @@ document.addEventListener("focusin", e => {
   }
 });
 
+let suppressClickUntil = 0;
+
 document.addEventListener("click", e => {
+  if (Date.now() < suppressClickUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   const el = e.target.closest("[data-action]");
   if (!el) return;
   const action = el.dataset.action;
   if (action === "folder") openFolder(el.dataset.path || "");
-  else if (action === "photo") {
-    const idx = Number(el.dataset.idx);
-    if (deleteMode && !document.getElementById("photoViewer").classList.contains("open")) {
-      promptDeleteItem(photoList[idx], false);
-    } else {
-      openPhoto(idx);
-    }
-  } else if (action === "video") {
-    const idx = Number(el.dataset.idx);
-    if (deleteMode) {
-      promptDeleteItem(videoList[idx], false);
-    } else {
-      openVlc(idx);
-    }
-  }
+  else if (action === "photo") openPhoto(Number(el.dataset.idx));
+  else if (action === "video") openVlc(Number(el.dataset.idx));
 });
 
 function saveLastMedia(folder, type, path) {
@@ -397,14 +386,14 @@ function renderGrid(autoFocusFirst) {
     }
     if (item.type === "image") {
       const pIdx = photoList.indexOf(item);
-      return `<button class="card ${deleteMode ? 'del-card' : ''}" data-action="photo" data-idx="${pIdx}">
-        <div class="thumb"><img src="${thumbUrl(item.path)}" loading="lazy">${deleteMode ? '<span class="del-pill">DELETE</span>' : ''}<span class="pill">PHOTO</span></div>
+      return `<button class="card" data-action="photo" data-idx="${pIdx}">
+        <div class="thumb"><img src="${thumbUrl(item.path)}" loading="lazy"><span class="pill">PHOTO</span></div>
         <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
       </button>`;
     }
     const vIdx = videoList.indexOf(item);
-    return `<button class="card ${deleteMode ? 'del-card' : ''}" data-action="video" data-idx="${vIdx}">
-      <div class="thumb"><div class="thumb-icon">&#9658;</div>${deleteMode ? '<span class="del-pill">DELETE</span>' : ''}<span class="pill video">HD VIDEO</span></div>
+    return `<button class="card" data-action="video" data-idx="${vIdx}">
+      <div class="thumb"><div class="thumb-icon">&#9658;</div><span class="pill video">HD VIDEO</span></div>
       <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
     </button>`;
   }).join("");
@@ -583,11 +572,6 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); closePhotoViewer(); }
     return;
   }
-  if ((e.key === "Escape" || e.key === "Backspace") && deleteMode) {
-    e.preventDefault();
-    toggleDeleteMode();
-    return;
-  }
   if (e.key === "Backspace" && document.activeElement.tagName !== "INPUT" && currentPath) {
     e.preventDefault();
     openFolder(currentPath.split("/").slice(0, -1).join("/"));
@@ -605,18 +589,7 @@ function showGlobalToast(msg) {
   t.textContent = msg;
   t.style.display = "block";
   if (globalToastTimer) clearTimeout(globalToastTimer);
-  globalToastTimer = setTimeout(() => { t.style.display = "none"; }, 2400);
-}
-
-function toggleDeleteMode() {
-  deleteMode = !deleteMode;
-  const btn = document.getElementById("deleteModeBtn");
-  if (btn) {
-    btn.classList.toggle("del-mode-on", deleteMode);
-    btn.textContent = deleteMode ? "Delete Mode: ON" : "Delete Mode";
-  }
-  renderGrid(false);
-  showGlobalToast(deleteMode ? "Delete Mode ON — Click any Video or Photo to delete" : "Delete Mode OFF");
+  globalToastTimer = setTimeout(() => { t.style.display = "none"; }, 2200);
 }
 
 function promptDeleteItem(item, fromLightbox) {
@@ -625,7 +598,7 @@ function promptDeleteItem(item, fromLightbox) {
   pendingDeleteFromLightbox = !!fromLightbox;
   document.getElementById("delFileName").textContent = item.name || "";
   document.getElementById("deleteConfirmModal").classList.add("open");
-  document.getElementById("delCancelBtn").focus();
+  document.getElementById("delConfirmBtn").focus();
 }
 
 function promptDeleteCurrentPhoto() {
@@ -633,6 +606,61 @@ function promptDeleteCurrentPhoto() {
   if (slideTimer) toggleSlideshow();
   promptDeleteItem(photoList[photoIdx], true);
 }
+
+window.triggerLongPressDeleteOnFocused = function() {
+  if (document.getElementById("deleteConfirmModal").classList.contains("open")) return false;
+  if (document.getElementById("photoViewer").classList.contains("open")) {
+    promptDeleteCurrentPhoto();
+    return true;
+  }
+  if (document.getElementById("vlcPlayer").classList.contains("open")) return false;
+  const active = document.activeElement;
+  const card = active && active.closest ? active.closest(".card[data-action]") : null;
+  if (!card) return false;
+  const action = card.dataset.action;
+  const idx = Number(card.dataset.idx);
+  if (action === "video" && videoList[idx]) {
+    suppressClickUntil = Date.now() + 600;
+    promptDeleteItem(videoList[idx], false);
+    return true;
+  }
+  if (action === "photo" && photoList[idx]) {
+    suppressClickUntil = Date.now() + 600;
+    promptDeleteItem(photoList[idx], false);
+    return true;
+  }
+  return false;
+};
+
+// Browser / WebView JS fallback long-press (in addition to native Android TV key repeat)
+let lpTimer = null;
+let lpFired = false;
+document.addEventListener("keydown", e => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  if (document.getElementById("deleteConfirmModal").classList.contains("open")) return;
+  if (document.getElementById("photoViewer").classList.contains("open")) return;
+  if (document.getElementById("vlcPlayer").classList.contains("open")) return;
+  const card = e.target && e.target.closest ? e.target.closest(".card[data-action]") : null;
+  if (!card || (card.dataset.action !== "video" && card.dataset.action !== "photo")) return;
+  if (!e.repeat && !lpTimer) {
+    lpFired = false;
+    lpTimer = setTimeout(() => {
+      lpTimer = null;
+      lpFired = true;
+      window.triggerLongPressDeleteOnFocused();
+    }, 550);
+  }
+}, true);
+
+document.addEventListener("keyup", e => {
+  if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+  if (lpFired) {
+    lpFired = false;
+    suppressClickUntil = Date.now() + 500;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 
 function closeDeleteModal() {
   const wasLightbox = pendingDeleteFromLightbox;

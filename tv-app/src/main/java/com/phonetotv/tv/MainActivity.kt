@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ipInput: EditText
     private lateinit var connectBtn: AppCompatButton
     private lateinit var googlePhotosBtn: AppCompatButton
+    private lateinit var browserBtn: AppCompatButton
     private lateinit var errorText: TextView
     private lateinit var recentTitle: TextView
     private lateinit var recentContainer: LinearLayout
@@ -83,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private var lastReconnectAtMs: Long = 0L
 
     private var udpThread: Thread? = null
+    private var okLongPressConsumed: Boolean = false
     private var udpSocket: DatagramSocket? = null
 
     private val wifiSwitchRestartRunnable = Runnable {
@@ -116,6 +118,7 @@ class MainActivity : AppCompatActivity() {
         ipInput = findViewById(R.id.ipInput)
         connectBtn = findViewById(R.id.connectBtn)
         googlePhotosBtn = findViewById(R.id.googlePhotosBtn)
+        browserBtn = findViewById(R.id.browserBtn)
         errorText = findViewById(R.id.errorText)
         recentTitle = findViewById(R.id.recentTitle)
         recentContainer = findViewById(R.id.recentContainer)
@@ -123,6 +126,7 @@ class MainActivity : AppCompatActivity() {
 
         attachFocusZoom(connectBtn)
         attachFocusZoom(googlePhotosBtn)
+        attachFocusZoom(browserBtn)
         attachFocusZoom(ipInput)
 
         setupWebView()
@@ -131,6 +135,7 @@ class MainActivity : AppCompatActivity() {
 
         connectBtn.setOnClickListener { connectToEnteredIp() }
         googlePhotosBtn.setOnClickListener { openPhoneScreenCast() }
+        browserBtn.setOnClickListener { startActivity(Intent(this, BrowserActivity::class.java)) }
         ipInput.requestFocus()
 
         triggerFastDiscoveryCallback = {
@@ -641,6 +646,31 @@ class MainActivity : AppCompatActivity() {
             attachFocusZoom(btn)
             recentContainer.addView(btn)
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (webView.visibility == View.VISIBLE &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) {
+                    okLongPressConsumed = false
+                } else if (event.repeatCount >= 3 && !okLongPressConsumed) {
+                    okLongPressConsumed = true
+                    webView.evaluateJavascript(
+                        "if (window.triggerLongPressDeleteOnFocused) { window.triggerLongPressDeleteOnFocused(); }",
+                        null
+                    )
+                    return true
+                } else if (okLongPressConsumed) {
+                    return true
+                }
+            } else if (event.action == KeyEvent.ACTION_UP && okLongPressConsumed) {
+                okLongPressConsumed = false
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

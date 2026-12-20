@@ -191,6 +191,18 @@
                     android:textColor="@color/bg_deep"
                     android:textSize="16sp"
                     android:textStyle="bold" />
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/browserBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/btn_primary"
+                    android:focusable="true"
+                    android:text="Web Browser (Chrome Mode)"
+                    android:textAllCaps="false"
+                    android:textColor="@color/bg_deep"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

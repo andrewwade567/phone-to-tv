@@ -11,9 +11,9 @@
 
     <application
         android:allowBackup="true"
-        android:banner="@drawable/tv_banner"
+        android:banner="@drawable/ic_tv_banner_premium"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/tv_banner"
+        android:icon="@drawable/ic_tv_icon_premium"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.PhoneToTV"
@@ -36,5 +36,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
             android:exported="false"
             android:screenOrientation="landscape" />
+
+        <activity
+            android:name=".BrowserActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustPan" />
     </application>
 </manifest>

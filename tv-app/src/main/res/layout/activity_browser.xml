@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/browserRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0F172A">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- Chrome-Style Top Toolbar -->
+        <LinearLayout
+            android:id="@+id/chromeToolbar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="#202124"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp">
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnBack"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:text="&#9664;"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnForward"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:text="&#9654;"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnReload"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:text="&#8635;"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnHome"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:text="&#8962;"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+
+            <EditText
+                android:id="@+id/urlInput"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chrome_omnibox"
+                android:hint="Search Google or type a URL..."
+                android:imeOptions="actionGo"
+                android:inputType="textUri"
+                android:paddingHorizontal="16dp"
+                android:singleLine="true"
+                android:textColor="#F8FAFC"
+                android:textColorHint="#94A3B8"
+                android:textSize="14sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnGo"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:minWidth="46dp"
+                android:paddingHorizontal="12dp"
+                android:text="Go"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnStar"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:text="&#9734;"
+                android:textColor="#FACC15"
+                android:textSize="18sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnTabs"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:minWidth="68dp"
+                android:paddingHorizontal="10dp"
+                android:text="Tabs (1)"
+                android:textAllCaps="false"
+                android:textColor="#38BDF8"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnCursorToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:minWidth="74dp"
+                android:paddingHorizontal="10dp"
+                android:text="Mouse: ON"
+                android:textAllCaps="false"
+                android:textColor="#34D399"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnMenu"
+                android:layout_width="44dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_chrome_btn"
+                android:focusable="true"
+                android:text="&#8942;"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/browserProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:max="100"
+            android:progressTint="#38BDF8"
+            android:visibility="gone" />
+
+        <!-- Active Tab WebView Container -->
+        <FrameLayout
+            android:id="@+id/webContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="#0F172A" />
+    </LinearLayout>
+
+    <!-- Fullscreen HTML5 Video Container -->
+    <FrameLayout
+        android:id="@+id/fullscreenVideoContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone" />
+
+    <!-- Virtual TV Mouse Cursor Overlay -->
+    <View
+        android:id="@+id/tvCursorView"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:background="@drawable/ic_tv_cursor"
+        android:elevation="20dp"
+        android:visibility="gone" />
+
+    <!-- Subtle Status / Mode Toast -->
+    <TextView
+        android:id="@+id/browserToast"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="26dp"
+        android:background="#DD0F172A"
+        android:elevation="25dp"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="10dp"
+        android:textColor="#FACC15"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+</FrameLayout>
