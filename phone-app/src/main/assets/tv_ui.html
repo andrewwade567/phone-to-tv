@@ -70,22 +70,25 @@
   .sub { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
   .empty { grid-column: 1 / -1; text-align: center; padding: 54px 16px; color: var(--muted); font-size: 1.08rem; }
 
-  /* PRO PHOTO VIEWER */
-  .overlay { position: fixed; inset: 0; background: #000; z-index: 1000; display: none; flex-direction: column; }
+  /* PURE FULL-SCREEN PHOTO VIEWER (Zero Buttons / Zero Chrome) */
+  .overlay {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    background: #000; z-index: 1000; display: none;
+    align-items: center; justify-content: center; overflow: hidden;
+    outline: none !important; box-shadow: none !important;
+  }
   .overlay.open { display: flex; }
-  .photo-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: rgba(10, 15, 28, 0.9); border-bottom: 1px solid var(--border); }
-  .photo-title { font-size: 1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .photo-meta { font-size: 0.82rem; color: var(--muted); margin-left: 10px; }
-  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .photo-stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; padding: 8px; }
-  .photo-stage img { max-width: 100%; max-height: 100%; object-fit: contain; transition: transform 0.2s ease; }
-  .nav-arrow { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(15, 23, 42, 0.82); color: #fff; border: 2px solid var(--border); width: 56px; height: 78px; border-radius: 12px; font-size: 1.6rem; cursor: pointer; }
-  .nav-prev { left: 16px; }
-  .nav-next { right: 16px; }
-  .filmstrip { display: flex; gap: 8px; padding: 10px 18px; overflow-x: auto; background: rgba(10, 15, 28, 0.95); border-top: 1px solid var(--border); }
-  .film-item { width: 78px; height: 52px; flex-shrink: 0; border-radius: 8px; overflow: hidden; border: 2px solid transparent; cursor: pointer; opacity: 0.65; background: #111; }
-  .film-item.active, .film-item:focus { border-color: var(--focus); opacity: 1; }
-  .film-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .overlay:focus { outline: none !important; box-shadow: none !important; }
+  .overlay img {
+    width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh;
+    object-fit: contain; display: block; background: #000;
+    user-select: none; -webkit-user-drag: none;
+  }
+  .load-more-btn {
+    grid-column: 1 / -1; justify-self: center; margin-top: 14px;
+    background: #1e293b; color: #38bdf8; border: 2px solid #38bdf8;
+    border-radius: 12px; padding: 14px 36px; font-size: 1.05rem; font-weight: 800; cursor: pointer;
+  }
 
   /* BROWSER FALLBACK VIDEO PLAYER (Mi TV App uses Native Hardware ExoPlayer) */
   .vlc-wrap { position: fixed; inset: 0; background: #000; z-index: 1100; display: none; flex-direction: column; justify-content: space-between; }
@@ -153,28 +156,8 @@
 <div id="grid" class="grid"></div>
 <footer style="margin-top:32px;text-align:center;color:#64748b;font-size:0.88rem;font-weight:700;">Developed by Vinay Pasilkar</footer>
 
-<div id="photoViewer" class="overlay">
-  <div class="photo-top">
-    <div style="display:flex;align-items:baseline;min-width:0;">
-      <div id="photoTitle" class="photo-title"></div>
-      <div id="photoMeta" class="photo-meta"></div>
-    </div>
-    <div class="toolbar">
-      <button class="btn" onclick="zoomPhoto(0.25)">Zoom +</button>
-      <button class="btn" onclick="zoomPhoto(-0.25)">Zoom -</button>
-      <button class="btn" onclick="rotatePhoto()">Rotate 90&deg;</button>
-      <button class="btn" id="slideBtn" onclick="toggleSlideshow()">Slideshow</button>
-      <button class="btn" onclick="resetPhotoView()">Reset</button>
-      <button class="btn" id="deletePhotoBtn" style="border-color:#ef4444;color:#fca5a5;font-weight:700;" onclick="promptDeleteCurrentPhoto()">Delete</button>
-      <button class="btn" id="closePhotoBtn" onclick="closePhotoViewer()">Close</button>
-    </div>
-  </div>
-  <div class="photo-stage">
-    <button class="nav-arrow nav-prev" onclick="stepPhoto(-1)">&#9664;</button>
-    <img id="photoImg" src="" alt="">
-    <button class="nav-arrow nav-next" onclick="stepPhoto(1)">&#9654;</button>
-  </div>
-  <div id="filmstrip" class="filmstrip"></div>
+<div id="photoViewer" class="overlay" tabindex="-1">
+  <img id="photoImg" src="" alt="">
 </div>
 
 <div id="vlcPlayer" class="vlc-wrap" onmousemove="wakeHud()" onclick="wakeHud()">
@@ -299,6 +282,9 @@ async function init() {
 
   const params = new URLSearchParams(window.location.search);
   const wantAutoResume = params.get("autoResume") === "1";
+  if (wantAutoResume) {
+    try { history.replaceState(null, "", window.location.pathname || "/"); } catch (e) {}
+  }
   const last = wantAutoResume ? getLastMedia() : null;
   if (last && last.path && (last.type === "video" || last.type === "image")) {
     await openFolder(last.folder || "");
@@ -372,31 +358,14 @@ function renderGrid(autoFocusFirst) {
     `${dirs.length} folders  •  ${photoList.length} photos  •  ${videoList.length} videos`;
 
   const grid = document.getElementById("grid");
-  const combined = [...dirs, ...files].slice(0, 150);
-  if (!combined.length) {
+  window._fullCombined = [...dirs, ...files];
+  window._renderedCount = 0;
+  if (!window._fullCombined.length) {
     grid.innerHTML = `<div class="empty">No photos or videos in this folder.</div>`;
     return;
   }
-  grid.innerHTML = combined.map(item => {
-    if (item.type === "dir") {
-      return `<button class="card" data-action="folder" data-path="${esc(item.path)}">
-        <div class="thumb"><div class="thumb-icon">&#128193;</div></div>
-        <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">Folder</div></div>
-      </button>`;
-    }
-    if (item.type === "image") {
-      const pIdx = photoList.indexOf(item);
-      return `<button class="card" data-action="photo" data-idx="${pIdx}">
-        <div class="thumb"><img src="${thumbUrl(item.path)}" loading="lazy"><span class="pill">PHOTO</span></div>
-        <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
-      </button>`;
-    }
-    const vIdx = videoList.indexOf(item);
-    return `<button class="card" data-action="video" data-idx="${vIdx}">
-      <div class="thumb"><div class="thumb-icon">&#9658;</div><span class="pill video">HD VIDEO</span></div>
-      <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
-    </button>`;
-  }).join("");
+  grid.innerHTML = "";
+  appendGridBatch(500);
 
   if (autoFocusFirst) {
     const firstCard = grid.querySelector(".card");
@@ -404,50 +373,124 @@ function renderGrid(autoFocusFirst) {
   }
 }
 
+function renderCardHtml(item) {
+  if (item.type === "dir") {
+    return `<button class="card" data-action="folder" data-path="${esc(item.path)}">
+      <div class="thumb"><div class="thumb-icon">&#128193;</div></div>
+      <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">Folder</div></div>
+    </button>`;
+  }
+  if (item.type === "image") {
+    const pIdx = photoList.indexOf(item);
+    return `<button class="card" data-action="photo" data-idx="${pIdx}">
+      <div class="thumb"><img src="${thumbUrl(item.path)}" loading="lazy"><span class="pill">PHOTO</span></div>
+      <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
+    </button>`;
+  }
+  const vIdx = videoList.indexOf(item);
+  return `<button class="card" data-action="video" data-idx="${vIdx}">
+    <div class="thumb"><div class="thumb-icon">&#9658;</div><span class="pill video">HD VIDEO</span></div>
+    <div class="meta"><div class="name">${esc(item.name)}</div><div class="sub">${esc(item.size_str)}</div></div>
+  </button>`;
+}
+
+function appendGridBatch(batchSize) {
+  const grid = document.getElementById("grid");
+  const full = window._fullCombined || [];
+  const start = window._renderedCount || 0;
+  if (start >= full.length) return;
+  const oldMore = document.getElementById("loadMoreBtn");
+  if (oldMore) oldMore.remove();
+  const slice = full.slice(start, start + batchSize);
+  grid.insertAdjacentHTML("beforeend", slice.map(renderCardHtml).join(""));
+  window._renderedCount = start + slice.length;
+  if (window._renderedCount < full.length) {
+    const rem = full.length - window._renderedCount;
+    grid.insertAdjacentHTML("beforeend", `<button id="loadMoreBtn" class="load-more-btn" onclick="appendGridBatch(400)">Load More (${rem} more items)</button>`);
+  }
+}
+
+document.addEventListener("focusin", e => {
+  const full = window._fullCombined || [];
+  const rendered = window._renderedCount || 0;
+  if (rendered < full.length && e.target && e.target.classList && e.target.classList.contains("card")) {
+    const cards = document.querySelectorAll("#grid .card");
+    if (cards.length > 0 && e.target === cards[cards.length - 1]) {
+      appendGridBatch(400);
+    }
+  }
+});
+
+function notifyNativePhotoState(isOpen) {
+  try {
+    if (window.AndroidTV && typeof window.AndroidTV.setPhotoViewerOpen === "function") {
+      window.AndroidTV.setPhotoViewerOpen(!!isOpen);
+    }
+  } catch (e) {}
+}
+
+function preloadAdjacentPhotos(idx) {
+  if (photoList.length <= 1) return;
+  const nextIdx = (idx + 1) % photoList.length;
+  const prevIdx = (idx - 1 + photoList.length) % photoList.length;
+  const imgNext = new Image(); imgNext.src = mediaUrl(photoList[nextIdx].path);
+  const imgPrev = new Image(); imgPrev.src = mediaUrl(photoList[prevIdx].path);
+}
+
 function openPhoto(idx) {
   if (idx < 0 || idx >= photoList.length) return;
-  photoIdx = idx; photoZoom = 1; photoRot = 0;
+  photoIdx = idx;
   const item = photoList[idx];
   saveLastMedia(currentPath, "image", item.path);
-  document.getElementById("photoImg").src = mediaUrl(item.path);
-  applyPhotoTransform();
-  document.getElementById("photoTitle").textContent = item.name;
-  document.getElementById("photoMeta").textContent = `${idx + 1} / ${photoList.length}  •  ${item.size_str}`;
-  renderFilmstrip();
-  document.getElementById("photoViewer").classList.add("open");
-  document.getElementById("closePhotoBtn").focus();
+  const img = document.getElementById("photoImg");
+  img.src = mediaUrl(item.path);
+  const viewer = document.getElementById("photoViewer");
+  viewer.classList.add("open");
+  viewer.focus();
+  notifyNativePhotoState(true);
+  preloadAdjacentPhotos(idx);
 }
 
-function renderFilmstrip() {
-  const strip = document.getElementById("filmstrip");
-  const start = Math.max(0, photoIdx - 8);
-  const end = Math.min(photoList.length, photoIdx + 12);
-  strip.innerHTML = photoList.slice(start, end).map((item, offset) => {
-    const idx = start + offset;
-    return `<button class="film-item ${idx === photoIdx ? 'active' : ''}" data-action="photo" data-idx="${idx}">
-      <img src="${thumbUrl(item.path)}" loading="lazy">
-    </button>`;
-  }).join("");
+function stepPhoto(delta) {
+  if (!photoList.length || photoIdx < 0) return;
+  openPhoto((photoIdx + delta + photoList.length) % photoList.length);
 }
+window.stepPhoto = stepPhoto;
 
-function applyPhotoTransform() { document.getElementById("photoImg").style.transform = `scale(${photoZoom}) rotate(${photoRot}deg)`; }
-function zoomPhoto(delta) { photoZoom = Math.min(4, Math.max(0.5, photoZoom + delta)); applyPhotoTransform(); }
-function rotatePhoto() { photoRot = (photoRot + 90) % 360; applyPhotoTransform(); }
-function resetPhotoView() { photoZoom = 1; photoRot = 0; applyPhotoTransform(); }
-function stepPhoto(delta) { if (photoList.length) openPhoto((photoIdx + delta + photoList.length) % photoList.length); }
-function toggleSlideshow() {
-  const btn = document.getElementById("slideBtn");
-  if (slideTimer) { clearInterval(slideTimer); slideTimer = null; btn.classList.remove("active"); btn.textContent = "Slideshow"; }
-  else { btn.classList.add("active"); btn.textContent = "Stop Slide"; slideTimer = setInterval(() => stepPhoto(1), 4500); }
-}
 function closePhotoViewer() {
+  const lastIdx = photoIdx;
   if (slideTimer) { clearInterval(slideTimer); slideTimer = null; }
-  document.getElementById("slideBtn").classList.remove("active");
-  document.getElementById("slideBtn").textContent = "Slideshow";
   document.getElementById("photoImg").src = "";
   document.getElementById("photoViewer").classList.remove("open");
   photoIdx = -1;
+  notifyNativePhotoState(false);
+  if (lastIdx >= 0) {
+    const card = document.querySelector(`#grid .card[data-action="photo"][data-idx="${lastIdx}"]`);
+    if (card) { card.focus(); return; }
+  }
+  const firstCard = document.querySelector("#grid .card");
+  if (firstCard) firstCard.focus();
 }
+
+window.handleTvBack = function() {
+  if (document.getElementById("deleteConfirmModal").classList.contains("open")) {
+    closeDeleteModal();
+    return "handled";
+  }
+  if (document.getElementById("photoViewer").classList.contains("open")) {
+    closePhotoViewer();
+    return "handled";
+  }
+  if (document.getElementById("vlcPlayer").classList.contains("open")) {
+    closeVlcPlayer();
+    return "handled";
+  }
+  if (currentPath) {
+    openFolder(currentPath.split("/").slice(0, -1).join("/"));
+    return "handled";
+  }
+  return "exit";
+};
 
 function openVlc(idx) {
   if (idx < 0 || idx >= videoList.length) return;
@@ -569,7 +612,9 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (photoOpen) {
-    if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); closePhotoViewer(); }
+    if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); stepPhoto(1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); stepPhoto(-1); }
+    else if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); e.stopPropagation(); closePhotoViewer(); }
     return;
   }
   if (e.key === "Backspace" && document.activeElement.tagName !== "INPUT" && currentPath) {
@@ -603,7 +648,6 @@ function promptDeleteItem(item, fromLightbox) {
 
 function promptDeleteCurrentPhoto() {
   if (photoIdx < 0 || photoIdx >= photoList.length) return;
-  if (slideTimer) toggleSlideshow();
   promptDeleteItem(photoList[photoIdx], true);
 }
 
@@ -668,8 +712,8 @@ function closeDeleteModal() {
   pendingDeleteFromLightbox = false;
   document.getElementById("deleteConfirmModal").classList.remove("open");
   if (wasLightbox && photoIdx >= 0 && document.getElementById("photoViewer").classList.contains("open")) {
-    const btn = document.getElementById("deletePhotoBtn");
-    if (btn) btn.focus();
+    const viewer = document.getElementById("photoViewer");
+    if (viewer) viewer.focus();
   } else {
     const firstCard = document.querySelector("#grid .card");
     if (firstCard) firstCard.focus();

@@ -30,8 +30,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
@@ -61,6 +63,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var waitingForReconnect: Boolean = false
     private var lastKnownGoodPosMs: Long = 0L
     private var lastHostSwitchAtMs: Long = 0L
+    private var sameHostErrorRetries: Int = 0
     private var controllerNavMode: Boolean = false
     private var hasPlayedEntryAnim: Boolean = false
     private var hasRenderedFirstFrameForItem: Boolean = false
@@ -197,6 +200,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun animateExitAndFinish() {
         if (isClosing) return
         isClosing = true
+        MainActivity.suppressNextAutoResume = true
         saveCurrentPosition(sync = true)
         playerView.hideController()
         player?.pause()
@@ -252,13 +256,19 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun reconnectToNewHost(newHostPort: String) {
         val exo = player ?: return
-        if (videoUrls.isEmpty()) return
+        if (videoUrls.isEmpty() || isClosing) return
         val now = System.currentTimeMillis()
-        if (newHostPort == currentVideoHost && !waitingForReconnect && (now - lastHostSwitchAtMs < 3000L)) {
-            return
-        }
-        if (now - lastHostSwitchAtMs < 1800L && newHostPort == currentVideoHost) {
-            return
+        val isSameHost = (newHostPort == currentVideoHost)
+
+        if (isSameHost) {
+            if (!waitingForReconnect) return
+            if (sameHostErrorRetries >= 1 || (now - lastHostSwitchAtMs < 2500L)) {
+                waitingForReconnect = false
+                return
+            }
+            sameHostErrorRetries++
+        } else {
+            sameHostErrorRetries = 0
         }
         lastHostSwitchAtMs = now
 
@@ -285,12 +295,13 @@ class VideoPlayerActivity : AppCompatActivity() {
         exo.prepare()
         exo.playWhenReady = true
 
-        val label = if (resumeMs >= 3_000L) {
-            "Wi-Fi switched • Resuming at ${fmtMs(resumeMs)}"
-        } else {
-            "Wi-Fi switched • Reconnected"
+        val label = when {
+            !isSameHost && resumeMs >= 3_000L -> "Wi-Fi switched • Resuming at ${fmtMs(resumeMs)}"
+            !isSameHost -> "Wi-Fi switched • Reconnected"
+            resumeMs >= 3_000L -> "Reconnected • Resuming at ${fmtMs(resumeMs)}"
+            else -> "Reconnecting video..."
         }
-        showOsd(label, durationMs = 2600L)
+        showOsd(label, durationMs = 2400L)
     }
 
     private fun enableImmersiveFullscreen() {
@@ -400,7 +411,13 @@ class VideoPlayerActivity : AppCompatActivity() {
             .setBufferDurationsMs(15_000, 45_000, 1_000, 2_000)
             .build()
 
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
+
         val exo = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
@@ -422,6 +439,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 if (playbackState == Player.STATE_READY) {
                     hasReadyPlayback = true
                     waitingForReconnect = false
+                    sameHostErrorRetries = 0
                     if (pendingResumePosMs > 3_000L) {
                         val target = pendingResumePosMs
                         pendingResumePosMs = 0L
@@ -454,9 +472,18 @@ class VideoPlayerActivity : AppCompatActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 saveCurrentPosition(sync = true)
-                waitingForReconnect = true
-                showOsd("Wi-Fi changed • Reconnecting automatically...", durationMs = 10_000L)
-                MainActivity.triggerFastDiscoveryCallback?.invoke()
+                val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                if (isNetworkError && sameHostErrorRetries < 1) {
+                    waitingForReconnect = true
+                    showOsd("Connection lost • Reconnecting...", durationMs = 6_000L)
+                    MainActivity.triggerFastDiscoveryCallback?.invoke()
+                } else {
+                    waitingForReconnect = false
+                    showOsd("Cannot play this video (${error.errorCodeName})", durationMs = 4_500L)
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {

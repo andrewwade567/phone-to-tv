@@ -152,6 +152,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         enableImmersiveFullscreen()
+        if (suppressNextAutoResume) {
+            pendingWifiReconnect = false
+        }
         if (needsWebViewSyncOnResume && currentConnectedIp.isNotEmpty() && webView.visibility == View.VISIBLE) {
             needsWebViewSyncOnResume = false
             needsGalleryRefreshOnResume = false
@@ -165,6 +168,7 @@ class MainActivity : AppCompatActivity() {
             needsGalleryRefreshOnResume = false
             webView.evaluateJavascript("if (window.refreshCurrentFolder) { window.refreshCurrentFolder(); }", null)
         }
+        suppressNextAutoResume = false
     }
 
     private fun registerWifiWatcher() {
@@ -367,13 +371,15 @@ class MainActivity : AppCompatActivity() {
         // Case 1: Native VideoPlayerActivity is currently playing in foreground
         if (videoListener != null) {
             val force = pendingWifiReconnect
-            if (shouldSwitch) {
+            if (ipChanged) {
                 currentConnectedIp = foundIp
                 currentConnectedPort = foundPort
-                pendingWifiReconnect = false
                 needsWebViewSyncOnResume = true
             }
-            videoListener.invoke(foundIp, foundPort, force)
+            pendingWifiReconnect = false
+            if (ipChanged || force) {
+                videoListener.invoke(foundIp, foundPort, force)
+            }
             return
         }
 
@@ -389,7 +395,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            if (shouldSwitch && (now - lastReconnectAtMs > 2500L)) {
+            if (ipChanged && (now - lastReconnectAtMs > 2500L)) {
                 lastReconnectAtMs = now
                 pendingWifiReconnect = false
                 currentConnectedIp = foundIp
@@ -398,14 +404,18 @@ class MainActivity : AppCompatActivity() {
                 val targetUrl = when {
                     mode == 2 || currentWebUrl.contains("/camera") -> "$baseUrl/camera"
                     mode == 1 || currentWebUrl.contains("/cast") -> "$baseUrl/cast"
+                    suppressNextAutoResume -> "$baseUrl/"
                     else -> "$baseUrl/?autoResume=1"
                 }
+                suppressNextAutoResume = false
                 openPhoneStorage(targetUrl, foundIp, foundPort)
                 Toast.makeText(
                     this,
                     "Wi-Fi switched • Reconnected ($foundIp)",
                     Toast.LENGTH_SHORT
                 ).show()
+            } else if (pendingWifiReconnect && !ipChanged) {
+                pendingWifiReconnect = false
             }
             return
         }
@@ -503,6 +513,11 @@ class MainActivity : AppCompatActivity() {
                 .put("path", prefs.getString("last_media_path", "") ?: "")
                 .toString()
         }
+
+        @JavascriptInterface
+        fun setPhotoViewerOpen(open: Boolean) {
+            isPhotoViewerOpen = open
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -588,6 +603,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showConnectScreen(errorMessage: String? = null, keepAutoConnect: Boolean = false) {
+        isPhotoViewerOpen = false
         allowAutoConnect = keepAutoConnect
         webView.loadUrl("about:blank")
         webView.visibility = View.GONE
@@ -649,25 +665,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (webView.visibility == View.VISIBLE &&
-            (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)
-        ) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount == 0) {
-                    okLongPressConsumed = false
-                } else if (event.repeatCount >= 3 && !okLongPressConsumed) {
-                    okLongPressConsumed = true
+        if (webView.visibility == View.VISIBLE) {
+            if (isPhotoViewerOpen &&
+                (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT)
+            ) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    val delta = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
                     webView.evaluateJavascript(
-                        "if (window.triggerLongPressDeleteOnFocused) { window.triggerLongPressDeleteOnFocused(); }",
+                        "if (window.stepPhoto && !document.getElementById('deleteConfirmModal').classList.contains('open')) { window.stepPhoto($delta); }",
                         null
                     )
-                    return true
-                } else if (okLongPressConsumed) {
+                }
+                return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (event.repeatCount == 0) {
+                        okLongPressConsumed = false
+                    } else if (event.repeatCount >= 3 && !okLongPressConsumed) {
+                        okLongPressConsumed = true
+                        webView.evaluateJavascript(
+                            "if (window.triggerLongPressDeleteOnFocused) { window.triggerLongPressDeleteOnFocused(); }",
+                            null
+                        )
+                        return true
+                    } else if (okLongPressConsumed) {
+                        return true
+                    }
+                } else if (event.action == KeyEvent.ACTION_UP && okLongPressConsumed) {
+                    okLongPressConsumed = false
                     return true
                 }
-            } else if (event.action == KeyEvent.ACTION_UP && okLongPressConsumed) {
-                okLongPressConsumed = false
-                return true
             }
         }
         return super.dispatchKeyEvent(event)
@@ -675,7 +703,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && webView.visibility == View.VISIBLE) {
-            if (webView.canGoBack()) webView.goBack() else showConnectScreen(keepAutoConnect = false)
+            webView.evaluateJavascript(
+                "(function(){ return (typeof window.handleTvBack === 'function') ? window.handleTvBack() : 'exit'; })()"
+            ) { raw ->
+                val res = raw?.trim()?.trim('"') ?: "exit"
+                if (res != "handled") {
+                    if (webView.canGoBack()) webView.goBack() else showConnectScreen(keepAutoConnect = false)
+                }
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -705,5 +740,11 @@ class MainActivity : AppCompatActivity() {
 
         @Volatile
         var triggerFastDiscoveryCallback: (() -> Unit)? = null
+
+        @Volatile
+        var suppressNextAutoResume: Boolean = false
+
+        @Volatile
+        var isPhotoViewerOpen: Boolean = false
     }
 }

@@ -831,7 +831,7 @@ class LocalMediaServer(private val context: Context) {
 
     private fun safeResolve(relPath: String): File? {
         return try {
-            val decoded = URLDecoder.decode(relPath, "UTF-8").trimStart('/')
+            val decoded = URLDecoder.decode(relPath.replace("+", "%2B"), "UTF-8").trimStart('/')
             val target = File(rootDir, decoded).canonicalFile
             if (target == rootDir || target.path.startsWith(rootDir.path + File.separator)) target else null
         } catch (_: Exception) {
@@ -1008,24 +1008,36 @@ class LocalMediaServer(private val context: Context) {
     }
 
     private fun guessMime(ext: String): String = when (ext) {
-        "jpg", "jpeg" -> "image/jpeg"
+        "jpg", "jpeg", "jfif" -> "image/jpeg"
         "png" -> "image/png"
         "gif" -> "image/gif"
         "webp" -> "image/webp"
         "bmp" -> "image/bmp"
+        "avif" -> "image/avif"
+        "heic", "heif" -> "image/heic"
+        "tif", "tiff" -> "image/tiff"
         "mp4", "m4v" -> "video/mp4"
         "webm" -> "video/webm"
         "mkv" -> "video/x-matroska"
         "mov" -> "video/quicktime"
         "3gp" -> "video/3gpp"
+        "3g2" -> "video/3gpp2"
         "avi" -> "video/x-msvideo"
+        "ts", "mts", "m2ts" -> "video/mp2t"
+        "flv", "f4v" -> "video/x-flv"
+        "wmv", "asf" -> "video/x-ms-wmv"
+        "mpg", "mpeg", "vob" -> "video/mpeg"
+        "ogv" -> "video/ogg"
         else -> "application/octet-stream"
     }
 
     companion object {
         const val PORT = 8080
         const val DISCOVERY_PORT = 45678
-        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif")
-        private val VIDEO_EXTS = setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi")
+        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "heic", "heif", "jfif", "tif", "tiff")
+        private val VIDEO_EXTS = setOf(
+            "mp4", "webm", "mkv", "mov", "m4v", "3gp", "3g2", "avi",
+            "ts", "mts", "m2ts", "flv", "f4v", "wmv", "asf", "mpg", "mpeg", "ogv", "vob", "divx", "rmvb"
+        )
     }
 }

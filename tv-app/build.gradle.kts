@@ -11,8 +11,8 @@ android {
         applicationId = "com.phonetotv.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 32
-        versionName = "2.7.1"
+        versionCode = 33
+        versionName = "2.7.2"
     }
 
     buildTypes {
